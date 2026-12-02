@@ -1,0 +1,35 @@
+GAMING XBM2K PANEL - USER + ADMIN GOOGLE LOGIN
+
+This build keeps the normal username/password login and adds Google login to BOTH:
+- /login (normal users)
+- /admin-login (administrators only)
+
+IMPORTANT SETUP
+1. Start/install the panel as usual.
+2. Sign in using your existing administrator username and password.
+3. Open the panel settings page where Google Login is configured.
+4. Enable Google Login and enter the Firebase Web App configuration values:
+   - Firebase API Key
+   - Auth Domain
+   - Project ID
+   - Storage Bucket (if provided)
+   - Messaging Sender ID (if provided)
+   - App ID
+5. In Firebase Console > Authentication > Sign-in method, enable Google.
+6. In Firebase Console > Authentication > Settings > Authorized domains, add the exact hostname used by the panel (hostname only; no https:// and no path).
+7. Save settings and rebuild/restart the panel.
+
+ADMIN GOOGLE LOGIN RULE
+Google sign-in at /admin-login only works when the Google email is already linked to an existing admin/owner user in the panel's users database. It will not create an administrator or promote a normal user. First sign in with the existing admin username/password, and make sure that admin user's email matches the Google account email. If the admin account has no email field, add the correct email to that admin user record before using Google admin login.
+
+SECURITY
+The backend verifies the Firebase ID token with Firebase Identity Toolkit before accepting Google sign-in. Do not remove this verification. Keep the Firebase API key configured in panel settings.
+
+After changing code, run:
+  npm install
+  npm run build
+  npm start
+
+For PM2 deployments, restart the existing process after building:
+  pm2 restart all
+  pm2 save
