@@ -148,6 +148,8 @@ app.post("/api/admin/payments/:id/review",auth,admin,(req,res)=>{
   write(PAYMENTS,list);res.json({ok:true,status:p.status});
 });
 app.get("/api/admin/users",auth,admin,(_req,res)=>res.json(read(USERS,[]).map(({passwordHash,...u})=>u)));
+app.put("/api/admin/users/:id/plan",auth,admin,(req,res)=>{const users=read(USERS,[]),u=users.find(x=>x.id===req.params.id);if(!u)return res.status(404).json({error:"User not found"});if(req.body.planId==="Free"){u.plan="Free";u.planExpiresAt=null;u.projectLimit=4;}else{const plan=read(PLANS,[]).find(x=>x.id===req.body.planId);if(!plan)return res.status(400).json({error:"Plan not found"});const days=Math.max(1,Math.min(3650,Number(req.body.days)||Number(plan.days)||30));u.plan=plan.name;u.planExpiresAt=new Date(Date.now()+days*86400000).toISOString();u.projectLimit=Number(plan.projectLimit)||10;}write(USERS,users);const {passwordHash,...safe}=u;res.json(safe);});
+
 app.post("/api/admin/plans",auth,admin,(req,res)=>{
   const plans=read(PLANS,[]),plan={id:uuid(),name:clean(req.body.name),price:Math.max(0,Number(req.body.price)||0),days:Math.max(1,Number(req.body.days)||30),projectLimit:Math.max(1,Number(req.body.projectLimit)||10),description:String(req.body.description||"").slice(0,500)};
   if(!plan.name)return res.status(400).json({error:"Plan name required"});plans.push(plan);write(PLANS,plans);res.status(201).json(plan);
