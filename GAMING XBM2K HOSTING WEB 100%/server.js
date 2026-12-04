@@ -40,6 +40,7 @@ function safeExtract(zipFile, dest){
   for(const entry of zip.getEntries()){
     const name=entry.entryName.replace(/\\/g,"/");
     if(name.startsWith("/") || name.split("/").includes("..") || name.includes("\0")) throw new Error("Unsafe ZIP entry rejected");
+    const mode=(entry.header.attr>>>16)&0o170000; if(mode===0o120000) throw new Error("ZIP symbolic links are not allowed");
     const target=path.resolve(dest,name);
     if(target!==dest && !target.startsWith(dest+path.sep)) throw new Error("Unsafe ZIP path rejected");
   }
@@ -95,7 +96,7 @@ app.post("/api/projects/:id/start",auth,async(req,res)=>{
     const pkg=path.join(d,"package.json"),py=path.join(d,"requirements.txt");
     const image=p.runtime==="python"?(process.env.PYTHON_IMAGE||"python:3.12-alpine"):(process.env.NODE_IMAGE||"node:22-alpine");
     await pullImage(image);
-    const command=p.runtime==="python"?"if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi; python main.py":"if [ -f package.json ]; then npm install --omit=dev; fi; if [ -f package.json ]; then npm start; elif [ -f index.js ]; then node index.js; else echo 'No package.json or index.js found'; exit 1; fi";
+    const command=p.runtime==="python"?"if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi; if [ -f main.py ]; then python main.py; else python bot.py; fi":"if [ -f package.json ]; then npm install --omit=dev; fi; if [ -f package.json ]; then npm start; elif [ -f index.js ]; then node index.js; elif [ -f bot.js ]; then node bot.js; else echo 'No package.json or index.js found'; exit 1; fi";
     const c=await docker.createContainer({Image:image,Cmd:["sh","-lc",command],WorkingDir:"/app",User:"1000:1000",Env:["HOME=/tmp",...Object.entries(p.env||{}).map(([k,v])=>k+"="+v)],HostConfig:{Binds:[d+":/app"],Memory:536870912,NanoCpus:1000000000,PidsLimit:128,CapDrop:["ALL"],SecurityOpt:["no-new-privileges:true"],NetworkMode:"bridge",AutoRemove:false}});
     await c.start();p.containerId=c.id;p.status="running";p.runtimeImage=image;write(PROJECTS,read(PROJECTS,[]).map(x=>x.id===p.id?p:x));res.json({ok:true,status:p.status});
   }catch(e){res.status(500).json({error:"Container start failed: "+e.message});}
