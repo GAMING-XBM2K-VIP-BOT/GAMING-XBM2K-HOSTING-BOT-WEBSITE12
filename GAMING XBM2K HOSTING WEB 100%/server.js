@@ -137,10 +137,12 @@ app.delete("/api/admin/plans",auth,admin,(_req,res)=>{write(PLANS,[]);res.json({
 app.put("/api/admin/plans/:id",auth,admin,(req,res)=>{const plans=read(PLANS,[]),p=plans.find(x=>x.id===req.params.id);if(!p)return res.status(404).json({error:"Plan not found"});p.name=clean(req.body.name)||p.name;p.price=Math.max(0,Number(req.body.price)||0);p.days=Math.max(1,Number(req.body.days)||30);p.projectLimit=Math.max(1,Number(req.body.projectLimit)||10);p.description=String(req.body.description||"").slice(0,500);write(PLANS,plans);res.json(p);});
 app.post("/api/payments",auth,receiptUpload.single("receipt"),(req,res)=>{
   if(!req.file)return res.status(400).json({error:"Upload payment receipt image"});
-  const payment={id:uuid(),userId:req.auth.id,planId:clean(req.body.planId),receipt:req.file.filename,status:"pending",createdAt:new Date().toISOString()};
+  const planId=clean(req.body.planId),plan=read(PLANS,[]).find(x=>x.id===planId);if(!plan||!["image/png","image/jpeg","image/webp"].includes(req.file.mimetype)){fs.unlinkSync(req.file.path);return res.status(400).json({error:"Choose a valid plan and PNG/JPG/WEBP receipt"});}const payment={id:uuid(),userId:req.auth.id,planId,receipt:req.file.filename,status:"pending",createdAt:new Date().toISOString()};
   const list=read(PAYMENTS,[]);list.push(payment);write(PAYMENTS,list);res.status(201).json({ok:true,status:payment.status});
 });
 app.get("/api/admin/payments",auth,admin,(req,res)=>res.json(read(PAYMENTS,[]).map(p=>({...p,user:read(USERS,[]).find(u=>u.id===p.userId)?.email}))));
+app.get("/api/admin/payments/:id/receipt",auth,admin,(req,res)=>{const p=read(PAYMENTS,[]).find(x=>x.id===req.params.id);if(!p)return res.status(404).end();const file=path.resolve(RECEIPTS,p.receipt);if(!file.startsWith(RECEIPTS+path.sep)||!fs.existsSync(file))return res.status(404).end();res.sendFile(file);});
+
 app.post("/api/admin/payments/:id/review",auth,admin,(req,res)=>{
   const list=read(PAYMENTS,[]),p=list.find(x=>x.id===req.params.id);if(!p)return res.status(404).end();
   p.status=req.body.approve===true?"approved":"rejected";
