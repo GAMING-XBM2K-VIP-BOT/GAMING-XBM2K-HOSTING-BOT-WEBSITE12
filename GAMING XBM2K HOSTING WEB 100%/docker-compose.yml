@@ -8,6 +8,7 @@ services:
       # and on the Docker host so project bind mounts resolve correctly.
       DATA_DIR: ${PWD}/data
       DOCKER_SOCKET: /var/run/docker.sock
+      RUNNER_NETWORK: gxhosting_default
     ports:
       - "3000:3000"
     volumes:
@@ -16,3 +17,7 @@ services:
     # WARNING: Docker socket access is equivalent to powerful host control.
     # This compose file is for trusted development only, not public multi-user
     # production hosting. Use a separate secured runner for production.
+
+networks:
+  default:
+    name: gxhosting_default
