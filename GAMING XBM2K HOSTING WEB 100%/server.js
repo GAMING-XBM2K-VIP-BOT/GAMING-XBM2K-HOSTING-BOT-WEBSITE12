@@ -23,10 +23,10 @@ const RECEIPTS = path.join(ROOT, "receipts");
 const WORKSPACES = path.join(ROOT, "workspaces");
 for (const p of [ROOT, RECEIPTS, WORKSPACES, PACKAGE_DIR]) fs.mkdirSync(p, { recursive: true });
 const read = (p, fallback=[]) => { try { return JSON.parse(fs.readFileSync(p,"utf8")); } catch { return fallback; } };
-const write = (p, value) => fs.writeFileSync(p, JSON.stringify(value,null,2));
+const write = (p, value) => { const tmp=p+".tmp"; fs.writeFileSync(tmp,JSON.stringify(value,null,2),{mode:0o600}); fs.renameSync(tmp,p); try{fs.chmodSync(p,0o600)}catch{} };
 for (const [p,v] of [[USERS,[]],[PROJECTS,[]],[PLANS,[]],[PAYMENTS,[]]]) if (!fs.existsSync(p)) write(p,v);
 const secret = process.env.JWT_SECRET;
-if (!secret || secret.length < 32) console.warn("WARNING: set a strong JWT_SECRET (at least 32 characters) in .env");
+if (!secret || secret.length < 32 || secret.includes("CHANGE_THIS")) throw new Error("Set a private random JWT_SECRET of at least 32 characters in .env before starting");
 const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET || "/var/run/docker.sock" });
 const upload = multer({ dest: path.join(ROOT,"tmp"), limits: { fileSize: (Number(process.env.UPLOAD_LIMIT_MB)||100)*1024*1024 } });
 const receiptUpload = multer({ dest: RECEIPTS, limits: { fileSize: 8*1024*1024 } });
@@ -65,7 +65,7 @@ app.post("/api/login",async(req,res)=>{
   let users=read(USERS,[]);
   if(process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD && email===process.env.ADMIN_EMAIL.toLowerCase()){
     let a=users.find(u=>u.email===email);
-    if(!a){a={id:uuid(),email,passwordHash:await bcrypt.hash(process.env.ADMIN_PASSWORD,12),role:"admin",plan:"ADMIN"};users.push(a);write(USERS,users);}
+    if(!a){a={id:uuid(),email,passwordHash:await bcrypt.hash(process.env.ADMIN_PASSWORD,12),role:"admin",plan:"ADMIN",projectLimit:999999};users.push(a);write(USERS,users);}else{a.role="admin";a.passwordHash=await bcrypt.hash(process.env.ADMIN_PASSWORD,12);a.projectLimit=999999;write(USERS,users);}
   }
   const u=users.find(x=>x.email===email);
   if(!u || !(await bcrypt.compare(password,u.passwordHash))) return res.status(401).json({error:"Incorrect email or password"});
@@ -156,7 +156,7 @@ app.post("/api/admin/plans",auth,admin,(req,res)=>{
 });
 app.delete("/api/admin/plans/:id",auth,admin,(req,res)=>{write(PLANS,read(PLANS,[]).filter(p=>p.id!==req.params.id));res.json({ok:true});});
 app.post("/api/admin/branding",auth,admin,upload.single("image"),(req,res)=>{if(!req.file)return res.status(400).json({error:"Image required"});const ext=path.extname(req.file.originalname).toLowerCase();if(![".png",".jpg",".jpeg",".webp"].includes(ext)){fs.unlinkSync(req.file.path);return res.status(400).json({error:"PNG/JPG/WEBP only"});}const target=path.join(ROOT,"brand"+ext);fs.renameSync(req.file.path,target);res.json({ok:true,filename:path.basename(target)});});
-app.get("/site/:id/*",(req,res)=>{const p=read(PROJECTS,[]).find(x=>x.id===req.params.id&&x.isStatic);if(!p)return res.status(404).send("Site not found");const root=projectDir(p),rel=req.params[0]||"index.html",target=path.resolve(root,rel);if(target!==root&&!target.startsWith(root+path.sep))return res.status(400).end();let file=target;if(!fs.existsSync(file)||fs.statSync(file).isDirectory())file=path.join(root,"index.html");if(!fs.existsSync(file))return res.status(404).send("index.html not found");res.sendFile(file);});
+app.get("/site/:id/*",(req,res)=>{const p=read(PROJECTS,[]).find(x=>x.id===req.params.id&&x.isStatic);if(!p)return res.status(404).send("Site not found");const source=projectDir(p),root=fs.existsSync(path.join(source,"dist","index.html"))?path.join(source,"dist"):fs.existsSync(path.join(source,"build","index.html"))?path.join(source,"build"):source,rel=req.params[0]||"index.html",target=path.resolve(root,rel);if(target!==root&&!target.startsWith(root+path.sep))return res.status(400).end();let file=target;if(!fs.existsSync(file)||fs.statSync(file).isDirectory())file=path.join(root,"index.html");if(!fs.existsSync(file))return res.status(404).send("index.html not found");res.sendFile(file);});
 app.use("/uploads",express.static(RECEIPTS));
 app.use(express.static(PUBLIC_DIR));
 app.use((err,_req,res,_next)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
