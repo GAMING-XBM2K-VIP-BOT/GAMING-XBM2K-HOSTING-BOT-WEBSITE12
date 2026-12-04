@@ -21,14 +21,16 @@ const PLANS = path.join(ROOT, "plans.json");
 const PAYMENTS = path.join(ROOT, "payments.json");
 const RECEIPTS = path.join(ROOT, "receipts");
 const WORKSPACES = path.join(ROOT, "workspaces");
-for (const p of [ROOT, RECEIPTS, WORKSPACES, PACKAGE_DIR]) fs.mkdirSync(p, { recursive: true });
+const PACKAGE_DIR = path.join(ROOT, "packages");
+const TMP_DIR = path.join(ROOT, "tmp");
+for (const p of [ROOT, RECEIPTS, WORKSPACES, PACKAGE_DIR, TMP_DIR]) fs.mkdirSync(p, { recursive: true });
 const read = (p, fallback=[]) => { try { return JSON.parse(fs.readFileSync(p,"utf8")); } catch { return fallback; } };
 const write = (p, value) => { const tmp=p+".tmp"; fs.writeFileSync(tmp,JSON.stringify(value,null,2),{mode:0o600}); fs.renameSync(tmp,p); try{fs.chmodSync(p,0o600)}catch{} };
 for (const [p,v] of [[USERS,[]],[PROJECTS,[]],[PLANS,[]],[PAYMENTS,[]]]) if (!fs.existsSync(p)) write(p,v);
 const secret = process.env.JWT_SECRET;
 if (!secret || secret.length < 32 || secret.includes("CHANGE_THIS")) throw new Error("Set a private random JWT_SECRET of at least 32 characters in .env before starting");
 const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET || "/var/run/docker.sock" });
-const upload = multer({ dest: path.join(ROOT,"tmp"), limits: { fileSize: (Number(process.env.UPLOAD_LIMIT_MB)||100)*1024*1024 } });
+const upload = multer({ dest: TMP_DIR, limits: { fileSize: (Number(process.env.UPLOAD_LIMIT_MB)||100)*1024*1024 } });
 const receiptUpload = multer({ dest: RECEIPTS, limits: { fileSize: 8*1024*1024 } });
 const clean = s => String(s||"").trim().slice(0,64);
 function tokenFor(user){ return jwt.sign({ id:user.id, role:user.role }, secret || "unsafe-development-secret-change-me", {expiresIn:"7d"}); }
