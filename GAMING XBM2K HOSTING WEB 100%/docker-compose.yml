@@ -3,11 +3,16 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    environment:
+      # Keep the data directory at the same absolute path inside the panel
+      # and on the Docker host so project bind mounts resolve correctly.
+      DATA_DIR: ${PWD}/data
+      DOCKER_SOCKET: /var/run/docker.sock
     ports:
       - "3000:3000"
     volumes:
-      - ./data:/panel/data
+      - "${PWD}/data:${PWD}/data"
       - /var/run/docker.sock:/var/run/docker.sock
-    # Docker socket access is highly privileged. Run only on a trusted VPS
-    # and do not expose this panel publicly until authentication and isolation
-    # have been independently reviewed.
+    # WARNING: Docker socket access is equivalent to powerful host control.
+    # This compose file is for trusted development only, not public multi-user
+    # production hosting. Use a separate secured runner for production.
