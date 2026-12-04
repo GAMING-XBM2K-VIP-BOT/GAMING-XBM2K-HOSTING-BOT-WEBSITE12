@@ -75,11 +75,11 @@ app.post("/api/projects",auth,upload.single("archive"),(req,res)=>{
   if(!req.file)return res.status(400).json({error:"Upload a ZIP project"});
   const projects=read(PROJECTS,[]), user=me(req), count=projects.filter(p=>p.ownerId===req.auth.id).length;
   const limit=user.role==="admin"?Infinity:(user.projectLimit|| (user.plan==="Free"?4:10)); if(count>=limit){fs.unlinkSync(req.file.path);return res.status(403).json({error:"Free plan limit is 4 projects. Upgrade to VIP."});}
-  const id=uuid(),name=clean(req.body.name)||"My Project",runtime=req.body.runtime==="python"?"python":"node",dest=path.join(WORKSPACES,req.auth.id,id);
+  const id=uuid(),name=clean(req.body.name)||"My Project",runtime=["node","python","static"].includes(req.body.runtime)?req.body.runtime:"node",dest=path.join(WORKSPACES,req.auth.id,id);
   try{fs.mkdirSync(dest,{recursive:true});safeExtract(req.file.path,dest);}catch(e){fs.rmSync(dest,{recursive:true,force:true});fs.unlinkSync(req.file.path);return res.status(400).json({error:e.message});}
   fs.unlinkSync(req.file.path);
-  const p={id,ownerId:req.auth.id,name,runtime,status:"stopped",createdAt:new Date().toISOString(),containerId:null};
-  projects.push(p);write(PROJECTS,projects);res.status(201).json(p);
+  const p={id,ownerId:req.auth.id,name,runtime,isStatic:runtime==="static",status:"stopped",createdAt:new Date().toISOString(),containerId:null};
+  projects.push(p);write(PROJECTS,projects);res.status(201).json({...p,publicUrl:p.isStatic?"/site/"+p.id+"/":null});
 });
 app.delete("/api/projects/:id",auth,async(req,res)=>{
   const p=ownedProject(req,req.params.id);if(!p)return res.status(404).json({error:"Project not found"});
@@ -88,6 +88,7 @@ app.delete("/api/projects/:id",auth,async(req,res)=>{
 });
 app.post("/api/projects/:id/start",auth,async(req,res)=>{
   const p=ownedProject(req,req.params.id);if(!p)return res.status(404).json({error:"Project not found"});
+  if(p.runtime==="static") return res.status(400).json({error:"Static websites are published automatically; no process start is required"});
   try{
     const d=projectDir(p),files=fs.readdirSync(d);
     if(!files.length) return res.status(400).json({error:"Upload project files first"});
@@ -148,6 +149,7 @@ app.post("/api/admin/plans",auth,admin,(req,res)=>{
 });
 app.delete("/api/admin/plans/:id",auth,admin,(req,res)=>{write(PLANS,read(PLANS,[]).filter(p=>p.id!==req.params.id));res.json({ok:true});});
 app.post("/api/admin/branding",auth,admin,upload.single("image"),(req,res)=>{if(!req.file)return res.status(400).json({error:"Image required"});const ext=path.extname(req.file.originalname).toLowerCase();if(![".png",".jpg",".jpeg",".webp"].includes(ext)){fs.unlinkSync(req.file.path);return res.status(400).json({error:"PNG/JPG/WEBP only"});}const target=path.join(ROOT,"brand"+ext);fs.renameSync(req.file.path,target);res.json({ok:true,filename:path.basename(target)});});
+app.get("/site/:id/*",(req,res)=>{const p=read(PROJECTS,[]).find(x=>x.id===req.params.id&&x.isStatic);if(!p)return res.status(404).send("Site not found");const root=projectDir(p),rel=req.params[0]||"index.html",target=path.resolve(root,rel);if(target!==root&&!target.startsWith(root+path.sep))return res.status(400).end();let file=target;if(!fs.existsSync(file)||fs.statSync(file).isDirectory())file=path.join(root,"index.html");if(!fs.existsSync(file))return res.status(404).send("index.html not found");res.sendFile(file);});
 app.use("/uploads",express.static(RECEIPTS));
 app.use(express.static(PUBLIC_DIR));
 app.use((err,_req,res,_next)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
