@@ -2,6 +2,7 @@ import "dotenv/config";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import multer from "multer";
@@ -10,7 +11,7 @@ import Docker from "dockerode";
 import { v4 as uuid } from "uuid";
 
 const app = express();
-const PUBLIC_DIR = path.resolve(path.dirname(new URL(import.meta.url).pathname), "public");
+const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
 app.disable("x-powered-by");
 app.use(express.json({ limit: "2mb" }));
 const ROOT = path.resolve(process.env.DATA_DIR || "./data");
