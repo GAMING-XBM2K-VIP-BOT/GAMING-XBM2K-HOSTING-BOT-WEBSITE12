@@ -166,6 +166,24 @@ app.post("/api/admin/plans",auth,admin,(req,res)=>{
 });
 app.delete("/api/admin/plans/:id",auth,admin,(req,res)=>{write(PLANS,read(PLANS,[]).filter(p=>p.id!==req.params.id));res.json({ok:true});});
 app.post("/api/admin/branding",auth,admin,upload.single("image"),(req,res)=>{if(!req.file)return res.status(400).json({error:"Image required"});const ext=path.extname(req.file.originalname).toLowerCase(),kind=["logo","banner","background"].includes(req.body.kind)?req.body.kind:"logo";if(![".png",".jpg",".jpeg",".webp"].includes(ext)){fs.unlinkSync(req.file.path);return res.status(400).json({error:"PNG/JPG/WEBP only"});}const name=kind+"-"+uuid()+ext;fs.renameSync(req.file.path,path.join(ROOT,name));const f=path.join(ROOT,"settings.json"),v=read(f,{});v[kind]="/media/"+name;write(f,v);res.json({ok:true,kind,url:v[kind]});});
+app.use("/app/:id",async(req,res)=>{
+ const project=read(PROJECTS,[]).find(x=>x.id===req.params.id);
+ if(!project||project.isStatic)return res.status(404).send("App not found");
+ if(!project.containerId||project.status!=="running")return res.status(503).send("Project is stopped");
+ try{
+  const info=await docker.getContainer(project.containerId).inspect();
+  const networks=info.NetworkSettings?.Networks||{};
+  const network=networks[RUNNER_NETWORK]||Object.values(networks)[0];
+  if(!network?.IPAddress)return res.status(502).send("Runner network unavailable");
+  const upstream=http.request({hostname:network.IPAddress,port:8080,path:req.url||"/",method:req.method,headers:{...req.headers,host:network.IPAddress+":8080"}},response=>{
+   res.status(response.statusCode||502);
+   for(const [key,value] of Object.entries(response.headers))if(value!==undefined)res.setHeader(key,value);
+   response.pipe(res);
+  });
+  upstream.on("error",()=>{if(!res.headersSent)res.status(502).send("App must listen on 0.0.0.0:8080");else res.end();});
+  req.pipe(upstream);
+ }catch(error){res.status(502).send("Unable to reach project: "+error.message);}
+});
 app.get("/site/:id/*",(req,res)=>{const p=read(PROJECTS,[]).find(x=>x.id===req.params.id&&x.isStatic);if(!p)return res.status(404).send("Site not found");const source=projectDir(p),root=fs.existsSync(path.join(source,"dist","index.html"))?path.join(source,"dist"):fs.existsSync(path.join(source,"build","index.html"))?path.join(source,"build"):source,rel=req.params[0]||"index.html",target=path.resolve(root,rel);if(target!==root&&!target.startsWith(root+path.sep))return res.status(400).end();rejectSymlinkPath(root,target);let file=target;if(!fs.existsSync(file)||fs.statSync(file).isDirectory())file=path.join(root,"index.html");rejectSymlinkPath(root,file);if(!fs.existsSync(file))return res.status(404).send("index.html not found");res.sendFile(file);});
 app.use("/uploads",express.static(RECEIPTS));
 app.use(express.static(PUBLIC_DIR));
