@@ -6,7 +6,7 @@ A separate hosting-control-panel project. Work is committed to branch `gaming-xb
 
 ### User panel
 - Email/password registration and login.
-- ZIP upload for Node.js 22 bots/apps, Python 3.12 bots/apps, and static websites.
+- ZIP upload for Node.js 22 bots/apps, Python 3.12 bots/apps, PHP 8.3 websites, and static websites.
 - Project start, stop, restart, delete and recent logs.
 - Project file listing, text-file editing and deletion.
 - Per-project environment variables.
@@ -25,9 +25,9 @@ A separate hosting-control-panel project. Work is committed to branch `gaming-xb
 - Upload branding image.
 
 ### Runtime behavior
-- Node.js and Python projects run in separate Docker containers with memory, CPU, PID, dropped-capability and non-root-user settings.
+- Node.js, Python and PHP projects run in separate Docker containers with memory, CPU, PID, dropped-capability and non-root-user settings.
 - Static sites are served from this panel's `/site/<id>/` path.
-- Node/Python bot containers do not currently expose inbound web ports or custom domains. PHP and live React/Vite development servers are not runtime presets; React/Vite is supported as a prebuilt static `dist` folder.
+- Node.js/Python web apps and PHP sites can be reached through `/app/<project-id>/` when they listen on `0.0.0.0:8080` (`PORT=8080` is supplied). Generic bots can run without serving a website. React/Vite is supported as a prebuilt static `dist` folder. Custom-domain DNS and automatic TLS still require an external reverse proxy and are not automated here.
 
 ## Run in GitHub Codespaces (development)
 
@@ -60,7 +60,7 @@ The compose setup mounts the Docker socket, which is a highly privileged host in
 - The data store currently uses local JSON files. It is a small development implementation, not suitable for concurrent production traffic.
 - Payment approval is manual. The app does not verify bank transfers automatically.
 - Static sites share the panel's origin; production hosting should serve user sites from isolated domains/origins.
-- No custom domains, inbound app ports, PHP runtime, database provisioning, resource billing, automated backups or production-grade runner isolation are included.
+- No automated custom-domain/TLS provisioning, database provisioning, resource billing, automated backups or production-grade runner isolation are included.
 
 Do not store real credentials or payment secrets in uploaded project ZIPs. Put bot tokens in each project's Environment Variables panel and restrict access to the panel.
 
