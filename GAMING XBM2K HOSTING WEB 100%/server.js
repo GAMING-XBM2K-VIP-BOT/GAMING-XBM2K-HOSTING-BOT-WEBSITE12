@@ -71,7 +71,7 @@ app.post("/api/login",async(req,res)=>{
   res.json({token:tokenFor(u),user:{id:u.id,email:u.email,role:u.role,plan:u.plan}});
 });
 app.get("/api/me",auth,(req,res)=>{expirePlans();const u=me(req);if(!u)return res.status(404).end();res.json({id:u.id,email:u.email,role:u.role,plan:u.plan,planExpiresAt:u.planExpiresAt||null,projectLimit:u.projectLimit||4});});
-app.get("/api/projects",auth,(req,res)=>res.json(read(PROJECTS,[]).filter(p=>p.ownerId===req.auth.id||req.auth.role==="admin")));
+app.get("/api/projects",auth,(req,res)=>res.json(read(PROJECTS,[]).filter(p=>p.ownerId===req.auth.id||req.auth.role==="admin").map(p=>({...p,publicUrl:p.isStatic?"/site/"+p.id+"/":null}))));
 app.post("/api/projects",auth,upload.single("archive"),(req,res)=>{
   if(!req.file)return res.status(400).json({error:"Upload a ZIP project"});
   const projects=read(PROJECTS,[]), user=me(req), count=projects.filter(p=>p.ownerId===req.auth.id).length;
