@@ -1,45 +1,71 @@
 # GAMING XBM2K HOSTING WEB 100%
 
-Separate hosting-panel project. All changes in this folder are on branch `gaming-xbm2k-hosting-web-100`; the repository root and its existing bot project are not modified.
+A separate hosting-control-panel project. Work is committed to branch `gaming-xbm2k-hosting-web-100` inside this folder; the repository root and its existing bot project are not changed.
 
-## Included in this branch
+## Features in this build
 
-- Responsive login and registration dashboard (email + password).
-- Admin account bootstrap from `.env`.
-- ZIP project upload with path traversal checks and configurable upload size.
-- Free account project quota (4); VIP quota is set by the selected admin package.
-- Docker-backed Node.js 22 and Python 3.12 project containers.
-- Start, stop, restart, recent logs, project file listing and per-project environment variables.
-- Admin-created VIP packages, payment receipt submission, manual approve/reject, user list.
-- Admin branding image upload and settings API.
-- Automatic VIP expiry check when a user loads their account.
+### User panel
+- Email/password registration and login.
+- ZIP upload for Node.js 22 bots/apps, Python 3.12 bots/apps, and static websites.
+- Project start, stop, restart, delete and recent logs.
+- Project file listing, text-file editing and deletion.
+- Per-project environment variables.
+- Free quota of 4 projects; VIP quota comes from the selected plan.
+- Static public website path: `/site/<project-id>/`. A static ZIP may contain `index.html` at its root, or a prebuilt React/Vite `dist/index.html` / CRA `build/index.html`.
+- Admin-published ZIP package templates can be deployed by users.
+- VIP plan selection, payment instructions, QR display and receipt submission.
 
-## Run in GitHub Codespaces (development/testing)
+### Admin panel
+- Create, edit and delete VIP plans; delete all plans.
+- Set plan price, duration and project limit.
+- Review payment receipts and approve/reject requests. Approval activates the selected plan.
+- Assign or remove VIP plans for individual users.
+- Upload ZIP package templates, set runtime/name/description, delete individual packages or clear the catalog.
+- Update payment instructions and upload a payment QR image.
+- Upload branding image.
 
-1. Open this folder in the Codespace terminal:
+### Runtime behavior
+- Node.js and Python projects run in separate Docker containers with memory, CPU, PID, dropped-capability and non-root-user settings.
+- Static sites are served from this panel's `/site/<id>/` path.
+- Node/Python bot containers do not currently expose inbound web ports or custom domains. PHP and live React/Vite development servers are not runtime presets; React/Vite is supported as a prebuilt static `dist` folder.
+
+## Run in GitHub Codespaces (development)
+
+1. Open the repository in Codespaces.
+2. In the terminal, enter this exact folder:
    `cd "GAMING XBM2K HOSTING WEB 100%"`
-2. Create your local environment file:
+3. Create the private environment file:
    `cp .env.example .env`
-3. Edit `.env`. Set a unique random `JWT_SECRET` (32+ characters), and change the admin email/password.
-4. Install dependencies and start the web panel:
+4. Edit `.env`. Change `JWT_SECRET` to a private random value of at least 32 characters. Change `ADMIN_EMAIL` and `ADMIN_PASSWORD` too. Never commit `.env`.
+5. Install dependencies:
    `npm install`
+6. Run syntax checks:
+   `npm test`
+7. Start the panel:
    `npm start`
-5. Open port **3000** in the Codespaces Ports tab.
+8. Open port **3000** from the Codespaces Ports tab.
 
-## Docker requirement
+The admin account is created from `ADMIN_EMAIL` and `ADMIN_PASSWORD` the first time that email logs in.
 
-The panel's project runner requires Docker Engine and access to its Docker socket. The supplied compose file mounts `/var/run/docker.sock`; this grants powerful host-level control. Do not expose this configuration to the public internet or use it for untrusted users. Codespaces may not provide a usable Docker daemon/socket in every configuration.
+## Docker requirement for bot hosting
 
-For a real public hosting service, move execution to a separately secured runner service with non-root containers, per-user CPU/RAM/disk/network quotas, egress controls, resource cleanup, audit logs, and a reviewed authorization boundary. Do not give public users access to the panel host's Docker socket.
+Node.js/Python project start and restart require a reachable Docker Engine at `DOCKER_SOCKET`. Check it with `docker info` in the same environment. If Docker is unavailable, the panel and static websites can still run, but bot containers cannot start. GitHub Codespaces is a development environment and may not provide a usable Docker daemon in every configuration.
 
-## Important limitations — not production-ready
+The compose setup mounts the Docker socket, which is a highly privileged host interface. A panel compromise could compromise the host. Do not expose this development configuration publicly or offer it to untrusted users. For a real hosting service, use a separate runner service with a reviewed authorization boundary, isolated storage, network egress controls, quotas, audit logs, backups, rate limits and malware scanning.
 
-This branch is an implemented development foundation, **not a verified production hosting service**. The current project file feature lists files but does not yet provide full file editing/download. The payment flow is manual receipt review; it does not verify bank transfers automatically. The admin settings endpoint is available but the dashboard does not yet provide full QR/payment-instructions editing. Public internet routing/custom domains and persistent per-project ports are not implemented. PHP, React/Vite build/deploy presets and Discord/Telegram-specific templates are not included as separate runtime presets. Data is stored in local JSON files and is not suitable for concurrent production traffic. Image uploads and user ZIP contents need additional production hardening and malware scanning.
+## Important limitations
 
-Do not enter real payment credentials, private keys, or sensitive data in a development deployment. Keep `.env` private; it is ignored by Git.
+- `npm test` checks JavaScript syntax only. It does not start Docker containers or perform end-to-end tests.
+- No live Docker runtime, public deployment, payment transaction, or multi-user load test has been performed in this environment.
+- The data store currently uses local JSON files. It is a small development implementation, not suitable for concurrent production traffic.
+- Payment approval is manual. The app does not verify bank transfers automatically.
+- Static sites share the panel's origin; production hosting should serve user sites from isolated domains/origins.
+- No custom domains, inbound app ports, PHP runtime, database provisioning, resource billing, automated backups or production-grade runner isolation are included.
 
-## Current branch
+Do not store real credentials or payment secrets in uploaded project ZIPs. Put bot tokens in each project's Environment Variables panel and restrict access to the panel.
 
-`gaming-xbm2k-hosting-web-100`
+## Branch and folder
 
-The folder name is exactly **GAMING XBM2K HOSTING WEB 100%**.
+Branch: `gaming-xbm2k-hosting-web-100`
+
+Folder: `GAMING XBM2K HOSTING WEB 100%/`
