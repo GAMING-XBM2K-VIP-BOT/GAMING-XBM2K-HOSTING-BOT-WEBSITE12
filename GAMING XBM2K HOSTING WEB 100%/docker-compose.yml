@@ -1,0 +1,13 @@
+services:
+  panel:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/panel/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    # Docker socket access is highly privileged. Run only on a trusted VPS
+    # and do not expose this panel publicly until authentication and isolation
+    # have been independently reviewed.
