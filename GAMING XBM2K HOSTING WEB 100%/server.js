@@ -1,0 +1,131 @@
+import "dotenv/config";
+import express from "express";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import multer from "multer";
+import AdmZip from "adm-zip";
+import Docker from "dockerode";
+import { v4 as uuid } from "uuid";
+
+const app = express();
+app.disable("x-powered-by");
+app.use(express.json({ limit: "2mb" }));
+const ROOT = path.resolve(process.env.DATA_DIR || "./data");
+const USERS = path.join(ROOT, "users.json");
+const PROJECTS = path.join(ROOT, "projects.json");
+const PLANS = path.join(ROOT, "plans.json");
+const PAYMENTS = path.join(ROOT, "payments.json");
+const RECEIPTS = path.join(ROOT, "receipts");
+const WORKSPACES = path.join(ROOT, "workspaces");
+for (const p of [ROOT, RECEIPTS, WORKSPACES]) fs.mkdirSync(p, { recursive: true });
+const read = (p, fallback=[]) => { try { return JSON.parse(fs.readFileSync(p,"utf8")); } catch { return fallback; } };
+const write = (p, value) => fs.writeFileSync(p, JSON.stringify(value,null,2));
+for (const [p,v] of [[USERS,[]],[PROJECTS,[]],[PLANS,[]],[PAYMENTS,[]]]) if (!fs.existsSync(p)) write(p,v);
+const secret = process.env.JWT_SECRET;
+if (!secret || secret.length < 32) console.warn("WARNING: set a strong JWT_SECRET (at least 32 characters) in .env");
+const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET || "/var/run/docker.sock" });
+const upload = multer({ dest: path.join(ROOT,"tmp"), limits: { fileSize: (Number(process.env.UPLOAD_LIMIT_MB)||100)*1024*1024 } });
+const receiptUpload = multer({ dest: RECEIPTS, limits: { fileSize: 8*1024*1024 } });
+const clean = s => String(s||"").trim().slice(0,64);
+function tokenFor(user){ return jwt.sign({ id:user.id, role:user.role }, secret || "unsafe-development-secret-change-me", {expiresIn:"7d"}); }
+function auth(req,res,next){ try { const t=(req.headers.authorization||"").replace(/^Bearer /,""); req.auth=jwt.verify(t,secret||"unsafe-development-secret-change-me"); next(); } catch { res.status(401).json({error:"Login required"}); } }
+function admin(req,res,next){ if(req.auth?.role!=="admin") return res.status(403).json({error:"Admin only"}); next(); }
+function me(req){ return read(USERS,[]).find(u=>u.id===req.auth.id); }
+function safeExtract(zipFile, dest){
+  const zip = new AdmZip(zipFile);
+  for(const entry of zip.getEntries()){
+    const name=entry.entryName.replace(/\\/g,"/");
+    if(name.startsWith("/") || name.split("/").includes("..") || name.includes("\0")) throw new Error("Unsafe ZIP entry rejected");
+    const target=path.resolve(dest,name);
+    if(target!==dest && !target.startsWith(dest+path.sep)) throw new Error("Unsafe ZIP path rejected");
+  }
+  zip.extractAllTo(dest,true);
+}
+function projectDir(p){ return path.join(WORKSPACES,p.ownerId,p.id); }
+function ownedProject(req,id){ const p=read(PROJECTS,[]).find(x=>x.id===id && (x.ownerId===req.auth.id || req.auth.role==="admin")); return p; }
+
+app.get("/api/health",(_req,res)=>res.json({ok:true,name:"GAMING XBM2K HOSTING WEB"}));
+app.post("/api/register",async(req,res)=>{
+  const email=String(req.body.email||"").trim().toLowerCase(), password=String(req.body.password||"");
+  if(!/^\S+@\S+\.\S+$/.test(email)||password.length<10) return res.status(400).json({error:"Valid email and password (10+ characters) required"});
+  const users=read(USERS,[]); if(users.some(u=>u.email===email)) return res.status(409).json({error:"Account already exists"});
+  const user={id:uuid(),email,passwordHash:await bcrypt.hash(password,12),role:"user",plan:"Free",planExpiresAt:null,createdAt:new Date().toISOString()};
+  users.push(user);write(USERS,users);res.json({token:tokenFor(user),user:{id:user.id,email:user.email,role:user.role,plan:user.plan}});
+});
+app.post("/api/login",async(req,res)=>{
+  const email=String(req.body.email||"").trim().toLowerCase(),password=String(req.body.password||"");
+  let users=read(USERS,[]);
+  if(process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD && email===process.env.ADMIN_EMAIL.toLowerCase()){
+    let a=users.find(u=>u.email===email);
+    if(!a){a={id:uuid(),email,passwordHash:await bcrypt.hash(process.env.ADMIN_PASSWORD,12),role:"admin",plan:"ADMIN"};users.push(a);write(USERS,users);}
+  }
+  const u=users.find(x=>x.email===email);
+  if(!u || !(await bcrypt.compare(password,u.passwordHash))) return res.status(401).json({error:"Incorrect email or password"});
+  res.json({token:tokenFor(u),user:{id:u.id,email:u.email,role:u.role,plan:u.plan}});
+});
+app.get("/api/me",auth,(req,res)=>{const u=me(req);if(!u)return res.status(404).end();res.json({id:u.id,email:u.email,role:u.role,plan:u.plan,planExpiresAt:u.planExpiresAt||null});});
+app.get("/api/projects",auth,(req,res)=>res.json(read(PROJECTS,[]).filter(p=>p.ownerId===req.auth.id||req.auth.role==="admin")));
+app.post("/api/projects",auth,upload.single("archive"),(req,res)=>{
+  if(!req.file)return res.status(400).json({error:"Upload a ZIP project"});
+  const projects=read(PROJECTS,[]), user=me(req), count=projects.filter(p=>p.ownerId===req.auth.id).length;
+  if(user.role!=="admin" && user.plan==="Free" && count>=4){fs.unlinkSync(req.file.path);return res.status(403).json({error:"Free plan limit is 4 projects. Upgrade to VIP."});}
+  const id=uuid(),name=clean(req.body.name)||"My Project",runtime=req.body.runtime==="python"?"python":"node",dest=path.join(WORKSPACES,req.auth.id,id);
+  try{fs.mkdirSync(dest,{recursive:true});safeExtract(req.file.path,dest);}catch(e){fs.rmSync(dest,{recursive:true,force:true});fs.unlinkSync(req.file.path);return res.status(400).json({error:e.message});}
+  fs.unlinkSync(req.file.path);
+  const p={id,ownerId:req.auth.id,name,runtime,status:"stopped",createdAt:new Date().toISOString(),containerId:null};
+  projects.push(p);write(PROJECTS,projects);res.status(201).json(p);
+});
+app.delete("/api/projects/:id",auth,async(req,res)=>{
+  const p=ownedProject(req,req.params.id);if(!p)return res.status(404).json({error:"Project not found"});
+  if(p.containerId){try{const c=docker.getContainer(p.containerId);await c.stop({t:3}).catch(()=>{});await c.remove({force:true});}catch{}}
+  write(PROJECTS,read(PROJECTS,[]).filter(x=>x.id!==p.id));fs.rmSync(projectDir(p),{recursive:true,force:true});res.json({ok:true});
+});
+app.post("/api/projects/:id/start",auth,async(req,res)=>{
+  const p=ownedProject(req,req.params.id);if(!p)return res.status(404).json({error:"Project not found"});
+  try{
+    const d=projectDir(p),files=fs.readdirSync(d);
+    if(!files.length) return res.status(400).json({error:"Upload project files first"});
+    const pkg=path.join(d,"package.json"),py=path.join(d,"requirements.txt");
+    const image=p.runtime==="python"?(process.env.PYTHON_IMAGE||"python:3.12-alpine"):(process.env.NODE_IMAGE||"node:22-alpine");
+    await docker.pull(image);
+    const command=p.runtime==="python"?"if [ -f requirements.txt ]; then pip install --no-cache-dir -r requirements.txt; fi; python main.py":"if [ -f package.json ]; then npm install --omit=dev; fi; if [ -f package.json ]; then npm start; elif [ -f index.js ]; then node index.js; else echo 'No package.json or index.js found'; exit 1; fi";
+    const c=await docker.createContainer({Image:image,Cmd:["sh","-lc",command],WorkingDir:"/app",User:"1000:1000",Env:["HOME=/tmp"],HostConfig:{Binds:[d+":/app"],Memory:536870912,NanoCpus:1000000000,PidsLimit:128,CapDrop:["ALL"],SecurityOpt:["no-new-privileges:true"],NetworkMode:"bridge",AutoRemove:false}});
+    await c.start();p.containerId=c.id;p.status="running";p.runtimeImage=image;write(PROJECTS,read(PROJECTS,[]).map(x=>x.id===p.id?p:x));res.json({ok:true,status:p.status});
+  }catch(e){res.status(500).json({error:"Container start failed: "+e.message});}
+});
+app.post("/api/projects/:id/stop",auth,async(req,res)=>{
+  const p=ownedProject(req,req.params.id);if(!p)return res.status(404).json({error:"Project not found"});
+  try{if(p.containerId){const c=docker.getContainer(p.containerId);await c.stop({t:5}).catch(()=>{});await c.remove({force:true}).catch(()=>{});}p.containerId=null;p.status="stopped";write(PROJECTS,read(PROJECTS,[]).map(x=>x.id===p.id?p:x));res.json({ok:true,status:p.status});}catch(e){res.status(500).json({error:e.message});}
+});
+app.get("/api/projects/:id/logs",auth,async(req,res)=>{
+  const p=ownedProject(req,req.params.id);if(!p)return res.status(404).json({error:"Project not found"});
+  if(!p.containerId)return res.json({logs:"Container is stopped."});
+  try{const stream=await docker.getContainer(p.containerId).logs({stdout:true,stderr:true,tail:100});res.type("text/plain").send(stream.toString());}catch(e){res.status(500).json({error:e.message});}
+});
+app.get("/api/plans",(_req,res)=>res.json(read(PLANS,[])));
+app.post("/api/payments",auth,receiptUpload.single("receipt"),(req,res)=>{
+  if(!req.file)return res.status(400).json({error:"Upload payment receipt image"});
+  const payment={id:uuid(),userId:req.auth.id,planId:clean(req.body.planId),receipt:req.file.filename,status:"pending",createdAt:new Date().toISOString()};
+  const list=read(PAYMENTS,[]);list.push(payment);write(PAYMENTS,list);res.status(201).json({ok:true,status:payment.status});
+});
+app.get("/api/admin/payments",auth,admin,(req,res)=>res.json(read(PAYMENTS,[]).map(p=>({...p,user:read(USERS,[]).find(u=>u.id===p.userId)?.email}))));
+app.post("/api/admin/payments/:id/review",auth,admin,(req,res)=>{
+  const list=read(PAYMENTS,[]),p=list.find(x=>x.id===req.params.id);if(!p)return res.status(404).end();
+  p.status=req.body.approve===true?"approved":"rejected";
+  if(p.status==="approved"){const plan=read(PLANS,[]).find(x=>x.id===p.planId);const users=read(USERS,[]),u=users.find(x=>x.id===p.userId);if(plan&&u){u.plan=plan.name;u.planExpiresAt=new Date(Date.now()+Number(plan.days||30)*86400000).toISOString();u.projectLimit=Number(plan.projectLimit||10);write(USERS,users);}}
+  write(PAYMENTS,list);res.json({ok:true,status:p.status});
+});
+app.get("/api/admin/users",auth,admin,(_req,res)=>res.json(read(USERS,[]).map(({passwordHash,...u})=>u)));
+app.post("/api/admin/plans",auth,admin,(req,res)=>{
+  const plans=read(PLANS,[]),plan={id:uuid(),name:clean(req.body.name),price:Math.max(0,Number(req.body.price)||0),days:Math.max(1,Number(req.body.days)||30),projectLimit:Math.max(1,Number(req.body.projectLimit)||10),description:String(req.body.description||"").slice(0,500)};
+  if(!plan.name)return res.status(400).json({error:"Plan name required"});plans.push(plan);write(PLANS,plans);res.status(201).json(plan);
+});
+app.delete("/api/admin/plans/:id",auth,admin,(req,res)=>{write(PLANS,read(PLANS,[]).filter(p=>p.id!==req.params.id));res.json({ok:true});});
+app.post("/api/admin/branding",auth,admin,upload.single("image"),(req,res)=>{if(!req.file)return res.status(400).json({error:"Image required"});const ext=path.extname(req.file.originalname).toLowerCase();if(![".png",".jpg",".jpeg",".webp"].includes(ext)){fs.unlinkSync(req.file.path);return res.status(400).json({error:"PNG/JPG/WEBP only"});}const target=path.join(ROOT,"brand"+ext);fs.renameSync(req.file.path,target);res.json({ok:true,filename:path.basename(target)});});
+app.use(express.static("public"));
+app.use((err,_req,res,_next)=>{console.error(err);res.status(500).json({error:"Internal server error"});});
+const port=Number(process.env.PORT)||3000;
+app.listen(port,"0.0.0.0",()=>console.log("GAMING XBM2K HOSTING WEB listening on "+port));
