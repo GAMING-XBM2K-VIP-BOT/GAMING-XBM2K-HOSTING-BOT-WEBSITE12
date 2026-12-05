@@ -1,20 +1,17 @@
+// @ts-nocheck
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Terminal as XTerm,
-  Cpu,
-  MemoryStick,
-  HardDrive,
-  Send,
-  Sparkles,
-  ArrowDownCircle,
-  Clock,
-  Play,
-  Trash2,
+  Terminal as XTerm, Cpu, MemoryStick as MemoryIcon, HardDrive, 
+  Play, Square, RotateCw, Wifi, Clock, ArrowDown, ArrowUp, ChevronRight, Power
 } from "lucide-react";
 import { io, Socket } from "socket.io-client";
 import { useAuth } from "../context/AuthContext";
 import axios from "axios";
+import { AreaChart, Area, ResponsiveContainer, YAxis } from "recharts";
 
+/* ═══════════════════════════════════════════════════════
+   TYPES
+═══════════════════════════════════════════════════════ */
 interface ServerStats {
   cpu: number;
   ram: number;
@@ -22,687 +19,554 @@ interface ServerStats {
   limitRam: number;
   limitCpu: number;
   limitDisk: number;
-  isRunning?: boolean;
-  status?: string;
+  netIn?: number;
+  netOut?: number;
   startedAt?: string | null;
-  uptimeSeconds?: number;
+  status?: string;
 }
 
 interface ServerConsoleProps {
   serverId: string;
-  server?: {
-    name?: string;
-    version?: string;
-    type?: string;
-    port?: number;
-    ipAlias?: string;
-    status?: string;
-    startedAt?: string | null;
-    [key: string]: unknown;
-  };
+  server?: any;
 }
 
-const MAX_LOG_LINES = 400;
-const STATS_POLL_MS = 2000;
-const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
+const STATS_POLL_MS = 3000;
+const SPARK_CAP = 30;
 
-const DEFAULT_STATS: ServerStats = {
-  cpu: 0,
-  ram: 0,
-  disk: 0,
-  limitRam: 2048,
-  limitCpu: 100,
-  limitDisk: 10,
+function stripAnsi(str: string) {
+  return str.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, "");
+}
+
+function formatSize(mb: number) {
+  if (mb < 1024) return `${mb.toFixed(2)} MB`;
+  return `${(mb / 1024).toFixed(2)} GB`;
+}
+
+function formatRate(bytes: number) {
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB/s`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB/s`;
+}
+
+/* ═══════════════════════════════════════════════════════
+   COMPONENTS
+═══════════════════════════════════════════════════════ */
+const StatCard = ({ icon, label, value, dim }: any) => (
+  <div className="relative bg-[#131010] rounded-[10px] py-[15px] pr-[18px] pl-[96px] min-h-[88px] overflow-hidden flex flex-col justify-center transition-colors duration-300 hover:bg-[#1c1818] group">
+    <div className="absolute left-[16px] top-1/2 -translate-y-1/2 -rotate-[20deg] text-[#242121] transition-all duration-300 group-hover:text-[#2f2a2a] group-hover:scale-110 pointer-events-none">
+      {icon}
+    </div>
+    <div className="text-[13px] text-[#9a9a9a] mb-[6px] relative z-10">{label}</div>
+    <div className="text-[17px] font-[700] text-white whitespace-nowrap overflow-hidden text-ellipsis relative z-10">
+      {value} {dim && <span className="text-[#6f6f6f] font-[400] text-[13px]">{dim}</span>}
+    </div>
+  </div>
+);
+
+const ChartCard = ({ title, data, dataKey, dataKey2, max, icons }: any) => {
+  const chartData = useMemo(() => {
+    let d = [...data];
+    while (d.length < 30) {
+      d.unshift({ [dataKey]: 0, ...(dataKey2 ? { [dataKey2]: 0 } : {}) });
+    }
+    return d;
+  }, [data, dataKey, dataKey2]);
+
+  return (
+    <div className="bg-[#131010] rounded-[10px] p-[18px_20px]">
+      <div className="flex justify-between items-center mb-[12px]">
+        <div className="text-[15px] font-[700] text-white">{title}</div>
+        {icons && <div className="flex gap-[9px] items-center">{icons}</div>}
+      </div>
+      <div className="relative h-[190px]">
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart data={chartData} margin={{ top: 0, left: 0, right: 0, bottom: 0 }}>
+            <defs>
+              <linearGradient id={`fill${dataKey}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="rgba(34,211,238,0.30)" />
+                <stop offset="100%" stopColor="rgba(34,211,238,0.03)" />
+              </linearGradient>
+              {dataKey2 && (
+                <linearGradient id={`fill${dataKey2}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="rgba(232,189,21,0.30)" />
+                  <stop offset="100%" stopColor="rgba(232,189,21,0.03)" />
+                </linearGradient>
+              )}
+            </defs>
+            <YAxis domain={[0, max || 'auto']} hide />
+            <Area 
+               type="monotone" 
+               dataKey={dataKey} 
+               stroke="#22d3ee" 
+               strokeWidth={2} 
+               fillOpacity={1} 
+               fill={`url(#fill${dataKey})`} 
+               isAnimationActive={false}
+            />
+            {dataKey2 && (
+              <Area 
+                 type="monotone" 
+                 dataKey={dataKey2} 
+                 stroke="#e8bd15" 
+                 strokeWidth={2} 
+                 fillOpacity={1} 
+                 fill={`url(#fill${dataKey2})`} 
+                 isAnimationActive={false}
+              />
+            )}
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
 };
 
-const stripAnsi = (s: string) => s.replace(ANSI_RE, "");
-
-// Format total seconds into standard digital HH:MM:SS or Dd HH:MM:SS
-function formatDuration(totalSeconds: number): string {
-  if (totalSeconds <= 0 || isNaN(totalSeconds)) return "00:00:00";
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-
-  const hhmmss = [hours, minutes, seconds].map((x) => String(x).padStart(2, "0")).join(":");
-  if (days > 0) {
-    return `${days}d ${hhmmss}`;
-  }
-  return hhmmss;
-}
-
-// Format total seconds into human-readable duration (e.g., 2h 15m 30s)
-function formatHumanDuration(totalSeconds: number): string {
-  if (totalSeconds <= 0 || isNaN(totalSeconds)) return "0s";
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-
-  const parts: string[] = [];
-  if (days > 0) parts.push(`${days}d`);
-  if (hours > 0) parts.push(`${hours}h`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-  parts.push(`${seconds}s`);
-  return parts.join(" ");
-}
-
-// Format start date and time
-function formatStartTime(isoString?: string | null): { short: string; full: string } {
-  if (!isoString) return { short: "Not Running", full: "Server is currently offline" };
-  const d = new Date(isoString);
-  if (isNaN(d.getTime())) return { short: "Not Running", full: "Unknown start time" };
-
-  const now = new Date();
-  const isToday = d.toDateString() === now.toDateString();
-  const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  
-  if (isToday) {
-    return {
-      short: `Today at ${timeStr}`,
-      full: `Started today at ${d.toLocaleTimeString()} (${d.toLocaleDateString()})`
-    };
-  }
-
-  const dateStr = d.toLocaleDateString([], { month: 'short', day: 'numeric' });
-  return {
-    short: `${dateStr}, ${timeStr}`,
-    full: `Started on ${d.toLocaleString()}`
-  };
-}
-
-// Smooth Number Counter
-function FormattedNumber({ value, dec = 0 }: { value: number; dec?: number }) {
-  const [display, setDisplay] = useState(value);
-  const prev = useRef(value);
-
-  useEffect(() => {
-    const from = prev.current;
-    const to = value;
-    const duration = 400;
-    const start = performance.now();
-
-    const frame = (now: number) => {
-      const progress = Math.min((now - start) / duration, 1);
-      const eased = 1 - Math.pow(1 - progress, 3);
-      setDisplay(from + (to - from) * eased);
-      if (progress < 1) {
-        requestAnimationFrame(frame);
-      } else {
-        prev.current = to;
-      }
-    };
-    requestAnimationFrame(frame);
-  }, [value]);
-
-  return <span className="tabular-nums font-mono">{display.toFixed(dec)}</span>;
-}
-
+/* ═══════════════════════════════════════════════════════
+   MAIN COMPONENT
+═══════════════════════════════════════════════════════ */
 export default function ServerConsole({ serverId, server }: ServerConsoleProps) {
+  const { token } = useAuth();
   const [logs, setLogs] = useState<string[]>([]);
   const [command, setCommand] = useState("");
-  const [cmdHist, setCmdHist] = useState<string[]>([]);
-  const [histIdx, setHistIdx] = useState(-1);
-  const [stats, setStats] = useState<ServerStats>(DEFAULT_STATS);
-  const [autoScroll, setAutoScroll] = useState(true);
-  const [unreadCount, setUnreadCount] = useState(0);
+  
+  const [stats, setStats] = useState<ServerStats>({
+    cpu: 0, ram: 0, disk: 0, limitRam: server?.ram || 1024, limitCpu: server?.cpu || 100, limitDisk: server?.disk || 10, status: server?.status || 'offline'
+  });
+  const [netRates, setNetRates] = useState({ in: 0, out: 0 });
 
-  const [startedAt, setStartedAt] = useState<string | null>(server?.startedAt || null);
-  const [status, setStatus] = useState<string>(server?.status || "offline");
-  const [uptime, setUptime] = useState("00:00:00");
-  const [uptimeHuman, setUptimeHuman] = useState("0s");
-
+  const [cpuHist, setCpuHist] = useState<any[]>([]);
+  const [ramHist, setRamHist] = useState<any[]>([]);
+  const [netHist, setNetHist] = useState<any[]>([]);
+  
+  const [atBottom, setAtBottom] = useState(true);
+  const [uptime, setUptime] = useState(0);
+  
+  const sockRef = useRef<Socket | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const sockRef = useRef<Socket | null>(null);
-  const { token } = useAuth();
+  const prevNetRef = useRef({ netIn: 0, netOut: 0, timestamp: 0 });
+  const isVisible = useRef(true);
+  const isTouchingRef = useRef(false);
+  const scrollTimeoutRef = useRef<any>(null);
+  const lastRawLogsRef = useRef<string>("");
+  const prevStartedAtRef = useRef<string | null | undefined>(server?.startedAt);
 
-  // Synchronize server prop updates
+  /* ── Reset logs on new server session (when startedAt changes) ── */
   useEffect(() => {
-    if (server?.startedAt !== undefined) {
-      setStartedAt(server.startedAt);
+    if (stats.startedAt && prevStartedAtRef.current && stats.startedAt !== prevStartedAtRef.current) {
+      setLogs([]);
+      lastRawLogsRef.current = "";
     }
-    if (server?.status) {
-      setStatus(server.status);
-    }
-  }, [server?.startedAt, server?.status]);
+    prevStartedAtRef.current = stats.startedAt;
+  }, [stats.startedAt]);
 
-  // Live Accurate Uptime Ticker
+  /* ── Visibility Check ── */
   useEffect(() => {
-    const updateTicker = () => {
-      const isOnline = status === "online";
-      if (!isOnline || !startedAt) {
-        setUptime("00:00:00");
-        setUptimeHuman("0s");
-        return;
-      }
+    const handleVisibilityChange = () => {
+      isVisible.current = !document.hidden;
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, []);
 
-      const startMs = new Date(startedAt).getTime();
-      if (isNaN(startMs) || startMs <= 0) {
-        setUptime("00:00:00");
-        setUptimeHuman("0s");
-        return;
-      }
+  /* ── Automatic Continuous Log Syncing (Appends ONLY new logs, does NOT reset) ── */
+  useEffect(() => {
+    let alive = true;
+    
+    const syncLogs = async () => {
+      if (!alive || !isVisible.current) return;
+      try {
+        const { data } = await axios.get(`/api/servers/${serverId}/logs`);
+        const raw: string = data?.logs || "";
+        if (!raw.trim()) return;
 
-      const elapsed = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
-      setUptime(formatDuration(elapsed));
-      setUptimeHuman(formatHumanDuration(elapsed));
+        // Skip if exact same raw log string has already been synced
+        if (raw === lastRawLogsRef.current) return;
+        lastRawLogsRef.current = raw;
+
+        const fetchedLines = raw.split(/\r?\n/).filter((l: string) => l.trim());
+        if (fetchedLines.length === 0) return;
+
+        setLogs((prev) => {
+          if (prev.length === 0) {
+            return fetchedLines.slice(-500);
+          }
+
+          // Ignore client-side command echo and system messages when matching server output
+          const prevServerLines = prev.filter((l) => !l.startsWith("> ") && !l.startsWith("[System"));
+          if (prevServerLines.length === 0) {
+            return fetchedLines.slice(-500);
+          }
+
+          // Look for overlap between previous server lines and fetched lines
+          let matchIdx = -1;
+          const maxWindow = Math.min(prevServerLines.length, 8);
+
+          for (let w = maxWindow; w >= 1; w--) {
+            const needle = prevServerLines.slice(-w);
+            const lastNeedle = needle[needle.length - 1];
+            let candidateIdx = fetchedLines.lastIndexOf(lastNeedle);
+
+            while (candidateIdx !== -1) {
+              let matches = true;
+              for (let i = 0; i < needle.length; i++) {
+                const fIdx = candidateIdx - (needle.length - 1) + i;
+                if (fIdx < 0 || fetchedLines[fIdx] !== needle[i]) {
+                  matches = false;
+                  break;
+                }
+              }
+              if (matches) {
+                matchIdx = candidateIdx;
+                break;
+              }
+              candidateIdx = fetchedLines.lastIndexOf(lastNeedle, candidateIdx - 1);
+            }
+            if (matchIdx !== -1) break;
+          }
+
+          if (matchIdx !== -1) {
+            const newLines = fetchedLines.slice(matchIdx + 1);
+            if (newLines.length === 0) return prev; // No new logs to add
+            const next = [...prev, ...newLines];
+            return next.length > 500 ? next.slice(-500) : next;
+          } else {
+            // If completely disjoint (e.g. backend log was wiped for restart), show fresh log
+            return fetchedLines.slice(-500);
+          }
+        });
+      } catch (err) {}
     };
 
-    updateTicker();
-    const interval = setInterval(updateTicker, 1000);
-    return () => clearInterval(interval);
-  }, [startedAt, status]);
+    syncLogs();
+    const iv = setInterval(syncLogs, 2500);
+    return () => {
+      alive = false;
+      clearInterval(iv);
+    };
+  }, [serverId]);
 
-  // Socket Connection for live logs
+  /* ── Socket stream ── */
   useEffect(() => {
     if (!token || !serverId) return;
-
     const socket: Socket = io({
       auth: { token },
-      reconnectionAttempts: 15,
-      reconnectionDelay: 1500,
-      reconnectionDelayMax: 4000,
+      transports: ["websocket", "polling"],
+      reconnectionAttempts: 5,
+      reconnectionDelay: 2000,
     });
     sockRef.current = socket;
-
     socket.on("connect", () => {
       socket.emit("joinServer", serverId);
-      setLogs((p) => [...p, "[System] Live terminal session established."]);
+    });
+
+    socket.on("clear_logs", () => {
+      setLogs([]);
+      lastRawLogsRef.current = "";
     });
 
     socket.on("log", (data: string) => {
       if (typeof data !== "string") return;
       const lines = data.split(/\r?\n/).filter((l) => l.trim());
-
+      if (lines.length === 0) return;
       setLogs((prev) => {
         const next = [...prev, ...lines];
-        return next.length > MAX_LOG_LINES ? next.slice(-MAX_LOG_LINES) : next;
+        return next.length > 500 ? next.slice(next.length - 500) : next;
       });
-
-      if (!autoScroll) {
-        setUnreadCount((c) => c + lines.length);
-      }
     });
-
-    socket.on("disconnect", (reason: string) => {
-      setLogs((p) => [...p, `[System] Terminal disconnected: ${reason}`]);
-    });
-
     return () => {
       socket.emit("leaveServer", serverId);
       socket.removeAllListeners();
       socket.disconnect();
       sockRef.current = null;
     };
-  }, [serverId, token, autoScroll]);
+  }, [serverId, token]);
 
-  // Polling Server Vitals and Process Status
+  /* ── Fetch stats (Polling) ── */
   useEffect(() => {
-    if (!serverId) return;
     let alive = true;
-
-    const fetchStats = async () => {
+    let failCount = 0;
+    
+    const pull = async () => {
+      if (!alive) return;
+      if (!isVisible.current) return; // Skip polling if tab is hidden
+      
       try {
         const { data } = await axios.get<ServerStats>(`/api/servers/${serverId}/stats`);
         if (alive && data) {
-          setStats((prev) => ({
-            cpu: data.cpu ?? prev.cpu,
-            ram: data.ram ?? prev.ram,
-            disk: data.disk ?? prev.disk,
-            limitRam: data.limitRam ?? prev.limitRam,
-            limitCpu: data.limitCpu ?? prev.limitCpu,
-            limitDisk: data.limitDisk ?? prev.limitDisk,
+          failCount = 0;
+          setStats((p) => ({
+            ...p,
+            cpu: data.cpu ?? p.cpu,
+            ram: data.ram ?? p.ram,
+            disk: data.disk ?? p.disk,
+            limitRam: data.limitRam ?? p.limitRam,
+            limitCpu: data.limitCpu ?? p.limitCpu,
+            limitDisk: data.limitDisk ?? p.limitDisk,
+            startedAt: data.startedAt ?? p.startedAt,
+            status: data.status ?? p.status,
           }));
 
-          if (data.status) {
-            setStatus(data.status);
+          setCpuHist((h) => [...h, { cpu: data.cpu ?? 0 }].slice(-SPARK_CAP));
+          setRamHist((h) => [...h, { ram: data.ram ?? 0 }].slice(-SPARK_CAP));
+          
+          const now = Date.now();
+          if (prevNetRef.current.timestamp > 0 && data.netIn !== undefined && data.netOut !== undefined) {
+            const elapsedSeconds = (now - prevNetRef.current.timestamp) / 1000;
+            // Handle restart or counter reset
+            if (data.netIn >= prevNetRef.current.netIn && data.netOut >= prevNetRef.current.netOut) {
+                const inRate = Math.max(0, data.netIn - prevNetRef.current.netIn) / elapsedSeconds;
+                const outRate = Math.max(0, data.netOut - prevNetRef.current.netOut) / elapsedSeconds;
+                setNetRates({ in: inRate, out: outRate });
+                setNetHist((h) => [...h, { netIn: inRate / 1024, netOut: outRate / 1024 }].slice(-SPARK_CAP)); // Save in KB/s for chart
+            } else {
+                setNetRates({ in: 0, out: 0 });
+                setNetHist((h) => [...h, { netIn: 0, netOut: 0 }].slice(-SPARK_CAP));
+            }
           }
-          if (data.startedAt !== undefined) {
-            setStartedAt(data.startedAt);
-          }
+          prevNetRef.current = { netIn: data.netIn || 0, netOut: data.netOut || 0, timestamp: now };
         }
-      } catch {
-        // quiet fallback
+      } catch { 
+         failCount++;
+         if (failCount > 3) {
+            setStats(p => ({ ...p, status: 'offline', cpu: 0, ram: 0, disk: 0 }));
+            setNetRates({ in: 0, out: 0 });
+            setCpuHist((h) => [...h, { cpu: 0 }].slice(-SPARK_CAP));
+            setRamHist((h) => [...h, { ram: 0 }].slice(-SPARK_CAP));
+            setNetHist((h) => [...h, { netIn: 0, netOut: 0 }].slice(-SPARK_CAP));
+         }
       }
     };
-
-    fetchStats();
-    const interval = setInterval(fetchStats, STATS_POLL_MS);
+    
+    pull();
+    const iv = setInterval(pull, STATS_POLL_MS);
     return () => {
       alive = false;
-      clearInterval(interval);
+      clearInterval(iv);
     };
   }, [serverId]);
 
-  // Autoscroll to bottom
+  /* ── Uptime ── */
   useEffect(() => {
-    if (autoScroll && bodyRef.current) {
-      bodyRef.current.scrollTo({ top: bodyRef.current.scrollHeight, behavior: "smooth" });
-      setUnreadCount(0);
-    }
-  }, [logs, autoScroll]);
+    const iv = setInterval(() => {
+      if (stats.status === "online" || stats.status === "running") {
+        if (stats.startedAt) {
+           const start = new Date(stats.startedAt).getTime();
+           if (start > 0) {
+             setUptime(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+             return;
+           }
+        }
+      }
+      setUptime(0);
+    }, 1000);
+    return () => clearInterval(iv);
+  }, [stats.startedAt, stats.status]);
 
-  const handleScroll = useCallback(() => {
+  let uptimeStr = "—";
+  if (stats.status === "online" || stats.status === "running") {
+      const d = Math.floor(uptime / 86400);
+      const h = Math.floor((uptime % 86400) / 3600);
+      const m = Math.floor((uptime % 3600) / 60);
+      const s = uptime % 60;
+      if (d > 0) uptimeStr = `${d}d ${h}h ${m}m`;
+      else if (h > 0) uptimeStr = `${h}h ${m}m ${s}s`;
+      else uptimeStr = `${m}m ${s}s`;
+  }
+
+  /* ── Scroll handling ── */
+  useEffect(() => {
+    if (atBottom && !isTouchingRef.current && bodyRef.current) {
+      bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+    }
+  }, [logs, atBottom]);
+
+  const onScroll = useCallback(() => {
     const el = bodyRef.current;
     if (!el) return;
-    const distanceToBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isClose = distanceToBottom < 40;
-    setAutoScroll(isClose);
-    if (isClose) setUnreadCount(0);
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = dist < 35;
+    setAtBottom(prev => (prev === near ? prev : near));
   }, []);
 
   const scrollToBottom = useCallback(() => {
+    setAtBottom(true);
     if (bodyRef.current) {
-      bodyRef.current.scrollTo({ top: bodyRef.current.scrollHeight, behavior: "smooth" });
-      setAutoScroll(true);
-      setUnreadCount(0);
+      bodyRef.current.scrollTo({
+        top: bodyRef.current.scrollHeight,
+        behavior: "smooth",
+      });
     }
   }, []);
 
-  // Clear Terminal Output
-  const clearConsole = useCallback(() => {
-    setLogs([]);
-    setUnreadCount(0);
-  }, []);
-
-  // Send Command
-  const sendCommand = useCallback(
-    async (e?: React.FormEvent) => {
-      if (e) e.preventDefault();
+  /* ── Send command ── */
+  const send = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
       const cmd = command.trim();
       if (!cmd) return;
-
       setCommand("");
-      setCmdHist((h) => [cmd, ...h.filter((item) => item !== cmd)].slice(0, 50));
-      setHistIdx(-1);
       setLogs((p) => [...p, `> ${cmd}`]);
-
       try {
         await axios.post(`/api/servers/${serverId}/command`, { command: cmd });
       } catch (err: any) {
-        setLogs((p) => [...p, `[Error] Command failed: ${err.message}`]);
+        setLogs((p) => [...p, `[System] Failed to send: ${err?.message}`]);
       }
     },
     [command, serverId]
   );
 
-  const fillQuickCommand = (cmd: string) => {
-    setCommand(cmd);
-    inputRef.current?.focus();
+  const executeAction = async (action: 'start' | 'stop' | 'restart' | 'kill') => {
+    if (!server) return;
+    // Reset logs on restart or start so fresh session begins
+    if (action === 'start' || action === 'restart') {
+      setLogs([]);
+      lastRawLogsRef.current = "";
+    }
+    try {
+      setLogs((p) => [...p, `[System] Sending ${action} signal...`]);
+      await axios.post(`/api/servers/${server.id}/${action}`);
+      const actionName = action === 'start' ? 'started' : action === 'stop' ? 'stopped' : action === 'kill' ? 'forcefully killed' : 'restarted';
+      setLogs((p) => [...p, `[System] Server ${actionName} successfully`]);
+    } catch (error: any) {
+      setLogs((p) => [...p, `[System Error] Failed to ${action} server. Reason: ${error.response?.data?.error || error.message}`]);
+    }
   };
 
-  const handleInputKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        setHistIdx((i) => {
-          const next = Math.min(i + 1, cmdHist.length - 1);
-          if (cmdHist[next]) setCommand(cmdHist[next]);
-          return next;
-        });
-      } else if (e.key === "ArrowDown") {
-        e.preventDefault();
-        setHistIdx((i) => {
-          const next = i - 1;
-          if (next < 0) {
-            setCommand("");
-            return -1;
-          }
-          setCommand(cmdHist[next]);
-          return next;
-        });
-      }
-    },
-    [cmdHist]
-  );
+  /* ── Render ANSI ── */
+  const renderLog = (line: string, i: number) => {
+    const upperLine = line.toUpperCase();
+    const isError = upperLine.includes("ERROR") || upperLine.includes("FATAL") || upperLine.includes("EXCEPTION") || upperLine.includes("SEVERE");
+    const isWarn = upperLine.includes("WARN") || upperLine.includes("RESTARTING") || upperLine.includes("STOPPING") || upperLine.includes("PLUGIN") || upperLine.includes("LOADING");
+    
+    let textColor = 'text-zinc-100'; // Default white
+    if (isError) textColor = 'text-red-400';
+    else if (isWarn) textColor = 'text-yellow-400';
 
-  // Vitals percentages
-  const cpuPct = useMemo(() => Math.min((stats.cpu / (stats.limitCpu || 100)) * 100, 100), [stats.cpu, stats.limitCpu]);
-  const ramPct = useMemo(() => Math.min((stats.ram / (stats.limitRam || 2048)) * 100, 100), [stats.ram, stats.limitRam]);
-  const diskPct = useMemo(() => Math.min((stats.disk / (stats.limitDisk || 10)) * 100, 100), [stats.disk, stats.limitDisk]);
-
-  const isOnline = status === "online";
-  const startInfo = formatStartTime(startedAt);
-
-  // Render log line with crisp white body text and theme colored tags/prefixes
-  const renderLogLine = (raw: string, index: number) => {
-    const clean = stripAnsi(raw);
-
-    // Command line: > command or $ command
-    if (clean.startsWith(">") || clean.startsWith("$ ")) {
-      const spaceIdx = clean.indexOf(" ");
-      const promptChar = spaceIdx !== -1 ? clean.slice(0, spaceIdx + 1) : clean.slice(0, 1) + " ";
-      const cmdBody = spaceIdx !== -1 ? clean.slice(spaceIdx + 1) : clean.slice(1);
-      return (
-        <div key={index} className="break-words whitespace-pre-wrap hover:bg-white/[0.03] px-1.5 py-0.5 rounded transition-colors flex items-start gap-1">
-          <span className="text-theme-400 font-mono font-bold select-none">{promptChar}</span>
-          <span className="text-white font-mono font-semibold">{cmdBody}</span>
-        </div>
-      );
-    }
-
-    // System messages e.g. [System] or [CONSOLE]
-    if (clean.startsWith("[System]") || clean.startsWith("[System ") || clean.startsWith("[CONSOLE]")) {
-      const endBracketIdx = clean.indexOf("]");
-      const tag = clean.slice(0, endBracketIdx + 1);
-      const msg = clean.slice(endBracketIdx + 1);
-      return (
-        <div key={index} className="break-words whitespace-pre-wrap hover:bg-white/[0.03] px-1.5 py-0.5 rounded transition-colors">
-          <span className="text-theme-400 font-mono font-bold mr-1.5 select-none">{tag}</span>
-          <span className="text-white font-mono font-normal">{msg}</span>
-        </div>
-      );
-    }
-
-    // Standard Minecraft log format: [HH:mm:ss INFO]: msg or [HH:mm:ss] [Thread/LEVEL]: msg
-    const mcMatch = clean.match(/^(\[[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\s+[A-Z]+)?\](?:\s+\[[^\]]+\])?:?)(.*)$/);
-    if (mcMatch) {
-      const header = mcMatch[1];
-      const body = mcMatch[2];
-      const isError = /ERROR|Exception|FATAL|Severe/i.test(header) || /ERROR|Exception|FATAL|Severe/i.test(body);
-      const isWarn = /WARN|Warning/i.test(header) || /WARN|Warning/i.test(body);
-
-      let headerClass = "text-theme-400 font-mono font-semibold";
-      let lineBg = "hover:bg-white/[0.03]";
-      if (isError) {
-        headerClass = "text-rose-400 font-mono font-bold";
-        lineBg = "bg-rose-500/[0.07] hover:bg-rose-500/[0.14]";
-      } else if (isWarn) {
-        headerClass = "text-amber-400 font-mono font-bold";
-        lineBg = "bg-amber-500/[0.07] hover:bg-amber-500/[0.14]";
-      }
-
-      return (
-        <div key={index} className={`break-words whitespace-pre-wrap px-1.5 py-0.5 rounded transition-colors ${lineBg}`}>
-          <span className={`${headerClass} mr-1.5 select-none`}>{header}</span>
-          <span className="text-white font-mono font-normal">{body}</span>
-        </div>
-      );
-    }
-
-    // General error/warn matching without bracket format
-    const isError = /ERROR|Exception|FATAL|Severe/i.test(clean);
-    const isWarn = /WARN|Warning/i.test(clean);
-
-    if (isError) {
-      return (
-        <div key={index} className="break-words whitespace-pre-wrap bg-rose-500/[0.07] hover:bg-rose-500/[0.14] px-1.5 py-0.5 rounded transition-colors text-white font-mono font-normal">
-          <span className="text-rose-400 font-bold mr-1.5">[ERROR]</span>
-          <span>{clean}</span>
-        </div>
-      );
-    }
-
-    if (isWarn) {
-      return (
-        <div key={index} className="break-words whitespace-pre-wrap bg-amber-500/[0.07] hover:bg-amber-500/[0.14] px-1.5 py-0.5 rounded transition-colors text-white font-mono font-normal">
-          <span className="text-amber-400 font-bold mr-1.5">[WARN]</span>
-          <span>{clean}</span>
-        </div>
-      );
-    }
-
-    // Standard raw console log: Pure bright white text
     return (
-      <div key={index} className="break-words whitespace-pre-wrap text-white font-mono font-normal hover:bg-white/[0.03] px-1.5 py-0.5 rounded transition-colors">
-        {clean}
+      <div key={i} className={`mb-px break-all sm:break-words [overflow-wrap:anywhere] min-w-0 animate-[login_.25s_ease_both] ${textColor}`}>
+        {stripAnsi(line)}
       </div>
     );
   };
 
+  const isOnline = stats.status === "online" || stats.status === "running";
+
   return (
-    <div className="w-full h-full flex flex-col p-2 sm:p-4 min-h-[550px] font-sans">
-      <div className="flex-1 flex flex-col qx-glass rounded-2xl border border-white/10 shadow-2xl overflow-hidden relative">
+    <div 
+      className="flex-1 h-full overflow-y-auto overflow-x-hidden custom-scrollbar overscroll-y-contain relative"
+      style={{ WebkitOverflowScrolling: 'touch', touchAction: 'pan-y' }}
+    >
+      <div className="w-full max-w-[1720px] mx-auto px-[14px] sm:px-[24px] py-[18px] sm:py-[30px] pb-[40px] sm:pb-[50px]">
         
-        {/* CONSOLE HEADER WITH LIVE UPTIME AND START TIME */}
-        <div className="px-3.5 sm:px-4 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-black/40 backdrop-blur-md">
-          {/* Left: Terminal Identity, Start Timestamp and Live Uptime */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl border border-theme-500/30 bg-theme-500/10 flex items-center justify-center text-theme-400 shrink-0 shadow-sm shadow-theme-500/20">
-              <XTerm className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
-            <div className="flex flex-col min-w-0">
-              <div className="flex items-center gap-2 truncate">
-                <span className="font-mono text-xs sm:text-sm font-bold text-theme-300 tracking-wide truncate">
-                  {server?.name || "Server Terminal"}
-                </span>
-                <span className="hidden sm:inline-block font-mono text-[11px] text-theme-400/80">
-                  ({server?.version || "Minecraft"})
-                </span>
-              </div>
+        {/* CSS overrides to match precisely */}
+        <style dangerouslySetInnerHTML={{__html: `
+          @keyframes rise { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+          @keyframes login { from { opacity: 0; transform: translateX(-4px); } to { opacity: 1; transform: none; } }
+          @keyframes pulseOrb { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+        `}} />
 
-              {/* Live Uptime and Start Time Row in Theme Color */}
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-theme-400 font-mono text-[10px] sm:text-[11px] mt-0.5">
-                {isOnline ? (
-                  <>
-                    {/* Live Uptime Duration */}
-                    <div 
-                      className="flex items-center gap-1.5 text-theme-300 font-semibold cursor-help transition-colors hover:text-theme-200"
-                      title={`Elapsed Uptime: ${uptimeHuman} (${uptime})`}
-                    >
-                      <Clock className="w-3.5 h-3.5 text-theme-400 animate-pulse shrink-0" />
-                      <span>Uptime: {uptime}</span>
-                      <span className="text-theme-400/80 font-normal hidden sm:inline">({uptimeHuman})</span>
-                    </div>
-
-                    <span className="text-theme-500/40 hidden xs:inline">•</span>
-
-                    {/* Server Start Time */}
-                    <div 
-                      className="flex items-center gap-1 text-theme-400 cursor-help transition-colors hover:text-theme-200"
-                      title={startInfo.full}
-                    >
-                      <Play className="w-3 h-3 text-theme-400 fill-theme-400 shrink-0" />
-                      <span>Started: <strong className="font-medium text-theme-200">{startInfo.short}</strong></span>
-                    </div>
-                  </>
-                ) : (
-                  <div className="flex items-center gap-1.5 text-slate-500">
-                    <Clock className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-                    <span>Uptime: 00:00:00 (Offline)</span>
-                  </div>
-                )}
-
-                {server?.port && (
-                  <>
-                    <span className="text-theme-500/40 hidden sm:inline">•</span>
-                    <span className="text-theme-400/80 font-mono hidden sm:inline">
-                      :{server.port}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
+        {/* TOP BAR */}
+        <div className="flex flex-wrap sm:flex-nowrap justify-between items-center mb-[20px] sm:mb-[24px] gap-[12px] sm:gap-[14px] animate-[rise_.5s_ease_both]">
+          <div className="flex items-center gap-[12px] min-w-0">
+            <div className={`w-[11px] h-[11px] rounded-full shrink-0 ${isOnline ? 'bg-[#42e33d] shadow-[0_0_10px_rgba(66,227,61,.55)] animate-[pulseOrb_2s_ease-in-out_infinite]' : stats.status === 'offline' ? 'bg-[#524b4b]' : 'bg-[#e8bd15] animate-[pulseOrb_1s_ease-in-out_infinite]'}`} />
+            <h1 className="text-[20px] sm:text-[24px] font-[800] text-white truncate">{server?.name || "Server"}</h1>
           </div>
+          <div className="flex items-center gap-2 sm:gap-[10px] w-full sm:w-auto justify-end">
+            <button onClick={() => executeAction('start')} className="flex-1 sm:flex-initial min-w-[60px] sm:min-w-[90px] h-[40px] sm:h-[46px] border-none rounded-full flex items-center justify-center text-[16px] sm:text-[19px] text-white cursor-pointer bg-[#4CAF50] transition-all hover:brightness-[1.12] hover:-translate-y-px active:translate-y-0 touch-manipulation" title="Start">
+              <Play className="w-5 h-5 fill-current" />
+            </button>
+            <button onClick={() => executeAction('restart')} className="flex-1 sm:flex-initial min-w-[60px] sm:min-w-[90px] h-[40px] sm:h-[46px] border-none rounded-full flex items-center justify-center text-[16px] sm:text-[19px] text-white cursor-pointer bg-[#e8bd15] transition-all hover:brightness-[1.12] hover:-translate-y-px active:translate-y-0 touch-manipulation" title="Restart">
+              <RotateCw className="w-5 h-5" />
+            </button>
+            <button onClick={() => executeAction('stop')} className="flex-1 sm:flex-initial min-w-[60px] sm:min-w-[90px] h-[40px] sm:h-[46px] border-none rounded-full flex items-center justify-center text-[16px] sm:text-[19px] text-white cursor-pointer bg-[#fb4242] transition-all hover:brightness-[1.12] hover:-translate-y-px active:translate-y-0 touch-manipulation" title="Graceful Stop">
+              <Square className="w-5 h-5 fill-current" />
+            </button>
+            <button onClick={() => executeAction('kill')} className="flex-1 sm:flex-initial min-w-[60px] sm:min-w-[90px] h-[40px] sm:h-[46px] border-none rounded-full flex items-center justify-center text-[16px] sm:text-[19px] text-white cursor-pointer bg-[#7f1d1d] hover:bg-[#991b1b] transition-all hover:brightness-[1.12] hover:-translate-y-px active:translate-y-0 touch-manipulation" title="Force Kill (SIGKILL)">
+              <Power className="w-5 h-5" />
+            </button>
+          </div>
+        </div>
 
-          {/* Right: Clean Terminal Status & Clear Buffer */}
-          <div className="flex items-center gap-2 ml-auto shrink-0">
-            {isOnline ? (
-              <div 
-                className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-theme-500/10 border border-theme-500/30 text-theme-300 font-mono text-[11px] shadow-sm shadow-theme-500/15"
-                title={startInfo.full}
+        {/* CONSOLE + STATS */}
+        <div className="grid grid-cols-1 xl:grid-cols-[1fr_320px] gap-[22px] mb-[22px]">
+          {/* Console */}
+          <div className="relative bg-[#131010] rounded-[10px] overflow-hidden flex flex-col h-[380px] sm:h-[500px] xl:h-[700px] animate-[rise_.5s_ease_.08s_both]">
+            <div 
+              className="flex-1 overflow-y-auto overflow-x-hidden p-[12px_14px] sm:p-[14px_18px] bg-[#0d0c0c] font-mono text-[12px] sm:text-[12.5px] leading-[1.62] text-[#c9c9c9] custom-scrollbar overscroll-contain select-text" 
+              ref={bodyRef} 
+              onScroll={onScroll}
+              onTouchStart={() => {
+                isTouchingRef.current = true;
+              }}
+              onTouchEnd={() => {
+                isTouchingRef.current = false;
+                clearTimeout(scrollTimeoutRef.current);
+                scrollTimeoutRef.current = setTimeout(onScroll, 120);
+              }}
+              style={{
+                WebkitOverflowScrolling: 'touch',
+                touchAction: 'pan-y'
+              }}
+            >
+               {logs.map((log, i) => renderLog(log, i))}
+            </div>
+
+            {/* Floating Scroll to Bottom Button */}
+            {!atBottom && (
+              <button
+                type="button"
+                onClick={scrollToBottom}
+                className="absolute bottom-[60px] right-3 sm:right-4 z-20 px-3 py-1.5 bg-zinc-900/95 hover:bg-zinc-800 text-zinc-200 border border-zinc-700/80 rounded-full text-[11px] sm:text-xs font-medium shadow-xl flex items-center gap-1.5 backdrop-blur-md transition-all active:scale-95 touch-manipulation cursor-pointer select-none"
+                title="Scroll to bottom"
               >
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-theme-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-theme-500"></span>
-                </span>
-                <span className="font-bold text-theme-300">Online</span>
-                <span className="text-theme-400/80 text-[10px] hidden xs:inline">• {uptime}</span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-slate-400 font-mono text-[11px]">
-                <span className="inline-flex rounded-full h-2 w-2 bg-slate-500"></span>
-                <span>Stopped</span>
-              </div>
+                <ArrowDown className="w-3.5 h-3.5 text-emerald-400 animate-bounce" />
+                <span>Scroll to bottom</span>
+              </button>
             )}
 
-            {/* Clear Console Buffer button */}
-            <button
-              onClick={clearConsole}
-              title="Clear terminal buffer"
-              className="p-1.5 rounded-lg bg-theme-500/10 hover:bg-theme-500/20 border border-theme-500/30 text-theme-400 hover:text-theme-200 transition-all text-xs"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            <form onSubmit={send} className="flex items-center gap-[9px] sm:gap-[11px] p-[10px_14px] sm:p-[13px_18px] bg-[#191717] border-t border-[#232020] shrink-0">
+              <ChevronRight className="text-[#8a8a8a] w-4 h-4 shrink-0" />
+              <input 
+                ref={inputRef}
+                value={command}
+                onChange={(e) => setCommand(e.target.value)}
+                type="text" 
+                placeholder="Type a command..." 
+                className="flex-1 bg-transparent border-0 outline-none text-[#e9eaee] font-mono text-base sm:text-[13px] placeholder:text-[#5c5c5c] min-w-0" 
+                autoComplete="off" 
+              />
+            </form>
           </div>
+
+          {/* STATS */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:flex xl:flex-col gap-[14px] animate-[rise_.5s_ease_.16s_both]">
+            <StatCard 
+              icon={<Wifi style={{width: 62, height: 62}} />} 
+              label="Address" 
+              value={(() => {
+                if (!server) return "—";
+              const alias = server.ipAlias?.trim();
+              if (alias) {
+                return alias.includes(":") ? alias : `${alias}:${server.port || "25565"}`;
+              }
+              return server.port ? `${server.port}` : "25565";
+            })()} 
+          />
+          <StatCard icon={<Clock style={{width: 62, height: 62}} />} label="Uptime" value={uptimeStr} />
+          <StatCard icon={<Cpu style={{width: 62, height: 62}} />} label="CPU Load" value={isOnline ? `${stats.cpu.toFixed(2)}%` : '—'} dim={isOnline ? `/ ${stats.limitCpu}%` : ''} />
+          <StatCard icon={<MemoryIcon style={{width: 62, height: 62}} />} label="Memory" value={isOnline ? formatSize(stats.ram) : '—'} dim={isOnline ? `/ ${formatSize(stats.limitRam)}` : ''} />
+          <StatCard icon={<HardDrive style={{width: 62, height: 62}} />} label="Disk" value={isOnline ? formatSize(stats.disk) : '—'} dim={`/ ${formatSize(stats.limitDisk)}`} />
+          <StatCard icon={<ArrowDown style={{width: 62, height: 62}} />} label="Network (Inbound)" value={isOnline ? `↓ ${formatRate(netRates.in)}` : '—'} />
+          <StatCard icon={<ArrowUp style={{width: 62, height: 62}} />} label="Network (Outbound)" value={isOnline ? `↑ ${formatRate(netRates.out)}` : '—'} />
         </div>
+      </div>
 
-        {/* TERMINAL LOG BUFFER VIEWPORT */}
-        <div
-          ref={bodyRef}
-          onScroll={handleScroll}
-          className="flex-1 overflow-y-auto p-3.5 sm:p-5 font-mono text-[13px] sm:text-[14px] leading-relaxed bg-black/50 backdrop-blur-md custom-scrollbar select-text space-y-1"
-          role="log"
-        >
-          {logs.length === 0 && (
-            <div className="h-full flex flex-col items-center justify-center text-center p-8 text-slate-500">
-              <XTerm className="w-10 h-10 opacity-30 mb-3 text-theme-400" />
-              <p className="font-mono text-sm font-semibold text-theme-300">Terminal Ready</p>
-              <p className="text-xs text-theme-400/80 mt-1 max-w-sm">
-                {isOnline 
-                  ? `Server is online since ${startInfo.short}. Listening for output...` 
-                  : "Server is offline. Start the server to stream logs and commands."}
-              </p>
-            </div>
-          )}
-
-          {logs.map((raw, index) => renderLogLine(raw, index))}
-        </div>
-
-        {/* RESUME TAIL FLOATING BUTTON */}
-        {!autoScroll && (
-          <button
-            onClick={scrollToBottom}
-            className="absolute bottom-40 right-6 z-20 flex items-center gap-2 px-3.5 py-2 rounded-xl bg-theme-500 text-black font-mono font-bold text-xs sm:text-sm shadow-xl shadow-theme-500/30 hover:bg-theme-400 transition-all animate-bounce"
-          >
-            <ArrowDownCircle className="w-4 h-4" />
-            <span>Bottom</span>
-            {unreadCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-black text-white text-[10px]">
-                +{unreadCount}
-              </span>
-            )}
-          </button>
-        )}
-
-        {/* QUICK COMMANDS SECTION */}
-        <div className="px-3.5 sm:px-4 py-2.5 border-t border-white/10 bg-black/40 backdrop-blur-md flex items-center gap-2 overflow-x-auto custom-scrollbar">
-          <span className="font-mono text-xs font-bold uppercase tracking-wider text-theme-300 shrink-0 flex items-center gap-1.5 mr-1">
-            <Sparkles className="w-3.5 h-3.5 text-theme-400" /> Quick:
-          </span>
-          {[
-            { cmd: "list", label: "list" },
-            { cmd: "tps", label: "tps" },
-            { cmd: "save-all", label: "save-all" },
-            { cmd: "whitelist list", label: "whitelist" },
-            { cmd: "gamerule keepInventory true", label: "keepInventory" },
-            { cmd: "reload confirm", label: "reload" },
-            { cmd: "stop", label: "stop" },
-          ].map((q) => (
-            <button
-              key={q.cmd}
-              onClick={() => fillQuickCommand(q.cmd)}
-              className="min-h-[34px] sm:min-h-[36px] px-3.5 py-1.5 rounded-xl bg-theme-500/10 border border-theme-500/30 text-theme-300 hover:text-theme-100 hover:border-theme-400 hover:bg-theme-500/20 font-mono text-xs sm:text-[13px] font-semibold whitespace-nowrap transition-all active:scale-95 shrink-0"
-            >
-              {q.label}
-            </button>
-          ))}
-        </div>
-
-        {/* NEAT & CLEAN COMMAND TYPE BAR */}
-        <form onSubmit={sendCommand} className="p-2.5 sm:p-3.5 border-t border-white/10 bg-black/60 backdrop-blur-xl flex gap-2.5 items-center">
-          <div className="flex-1 min-h-[46px] flex items-center rounded-xl border border-theme-500/30 bg-black/50 px-3.5 py-1.5 focus-within:border-theme-500/80 focus-within:ring-2 focus-within:ring-theme-500/30 transition-all">
-            <span className="text-theme-400 font-mono text-base font-bold mr-2.5 select-none shrink-0">&gt;</span>
-            <input
-              ref={inputRef}
-              type="text"
-              value={command}
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={handleInputKeyDown}
-              placeholder="Enter server command..."
-              spellCheck="false"
-              autoComplete="off"
-              className="w-full bg-transparent py-1 text-sm sm:text-base font-mono text-white focus:outline-none placeholder:text-theme-400/40 caret-theme-400"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={!command.trim()}
-            className="min-h-[46px] px-5 sm:px-6 py-2 rounded-xl font-mono text-xs sm:text-sm font-bold text-black bg-theme-500 hover:bg-theme-400 active:scale-95 disabled:opacity-30 disabled:pointer-events-none transition-all shadow-lg shadow-theme-500/20 shrink-0 flex items-center gap-2"
-          >
-            <Send className="w-4 h-4" />
-            <span className="hidden sm:inline">Send</span>
-          </button>
-        </form>
-
-        {/* VITALS DOCK AT THE BOTTOM OF THE CONSOLE */}
-        <div className="border-t border-white/10 bg-black/40 backdrop-blur-md p-3 sm:p-3.5">
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
-            
-            {/* CPU VITAL */}
-            <div className="p-2.5 sm:p-3 rounded-xl bg-theme-500/[0.03] border border-theme-500/20 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-1 mb-2">
-                <span className="flex items-center gap-1 font-mono text-[11px] sm:text-xs uppercase font-bold text-theme-400">
-                  <Cpu className="w-3.5 h-3.5 text-theme-400" />
-                  <span>CPU</span>
-                </span>
-                <span className="font-mono text-xs sm:text-sm font-bold text-white">
-                  <FormattedNumber value={stats.cpu} dec={1} />%
-                </span>
-              </div>
-              <div className="w-full bg-white/10 rounded-full h-2 overflow-hidden">
-                <div
-                  className="bg-theme-400 h-full rounded-full transition-all duration-500"
-                  style={{ width: `${cpuPct}%` }}
-                />
-              </div>
-            </div>
-
-            {/* RAM VITAL */}
-            <div className="p-2.5 sm:p-3 rounded-xl bg-theme-500/[0.03] border border-theme-500/20 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-1 mb-2">
-                <span className="flex items-center gap-1 font-mono text-[11px] sm:text-xs uppercase font-bold text-theme-400">
-                  <MemoryStick className="w-3.5 h-3.5 text-theme-400" />
-                  <span>RAM</span>
-                </span>
-                <span className="font-mono text-xs sm:text-sm font-bold text-white truncate">
-                  <FormattedNumber value={stats.ram} dec={0} />
-                  <span className="text-[10px] text-theme-400/80 ml-0.5">/{stats.limitRam || 2048}M</span>
-                </span>
-              </div>
-              <div className="w-full bg-white/10 rounded-full h-2 overflow-hidden">
-                <div
-                  className="bg-theme-500 h-full rounded-full transition-all duration-500"
-                  style={{ width: `${ramPct}%` }}
-                />
-              </div>
-            </div>
-
-            {/* DISK VITAL */}
-            <div className="p-2.5 sm:p-3 rounded-xl bg-theme-500/[0.03] border border-theme-500/20 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-1 mb-2">
-                <span className="flex items-center gap-1 font-mono text-[11px] sm:text-xs uppercase font-bold text-theme-400">
-                  <HardDrive className="w-3.5 h-3.5 text-theme-400" />
-                  <span>Disk</span>
-                </span>
-                <span className="font-mono text-xs sm:text-sm font-bold text-white truncate">
-                  <FormattedNumber value={stats.disk} dec={1} />
-                  <span className="text-[10px] text-theme-400/80 ml-0.5">/{stats.limitDisk || 10}G</span>
-                </span>
-              </div>
-              <div className="w-full bg-white/10 rounded-full h-2 overflow-hidden">
-                <div
-                  className="bg-theme-600 h-full rounded-full transition-all duration-500"
-                  style={{ width: `${diskPct}%` }}
-                />
-              </div>
-            </div>
-
-          </div>
-        </div>
-
+      {/* CHARTS */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-[22px] animate-[rise_.5s_ease_.24s_both]">
+         <ChartCard title="CPU Load (%)" data={cpuHist} dataKey="cpu" max={stats.limitCpu} />
+         <ChartCard title="Memory (MB)" data={ramHist} dataKey="ram" max={stats.limitRam} />
+         <ChartCard title="Network (KB/s)" data={netHist} dataKey="netIn" dataKey2="netOut" max={100} icons={<><ArrowDown className="w-3 h-3 text-[#22d3ee]"/><ArrowUp className="w-3 h-3 text-[#e8bd15]"/></>} />
+      </div>
       </div>
     </div>
   );

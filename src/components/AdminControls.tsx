@@ -18,6 +18,7 @@ interface AdminControlsProps {
   setAdminUserNewPassword: (v: string) => void;
   changeUserPassword: (id: string) => void;
   deleteUser: (id: string) => void;
+  changeUserRole: (id: string, newRole: string) => void;
 }
 
 export default function AdminControls({
@@ -36,7 +37,8 @@ export default function AdminControls({
   adminUserNewPassword,
   setAdminUserNewPassword,
   changeUserPassword,
-  deleteUser
+  deleteUser,
+  changeUserRole
 }: AdminControlsProps) {
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
   return (
@@ -71,7 +73,7 @@ export default function AdminControls({
               className="bg-muted border border-border focus:border-theme-600 focus:ring-1 focus:ring-theme-600/50 rounded-xl px-4 py-2.5 text-foreground transition-all outline-none"
             >
               <option value="user">User</option>
-              <option value="admin">Admin</option>
+              {user?.role === 'owner' && <option value="admin">Admin</option>}
             </select>
             <button 
               disabled={isCreatingUser} 
@@ -100,6 +102,7 @@ export default function AdminControls({
                   <tr key={u.id} className="hover:bg-muted/50 transition-colors">
                     <td className="px-4 py-3 text-foreground font-medium flex items-center gap-2">
                       {u.username}
+                      {u.role === 'owner' && <Shield size={14} className="text-amber-500" />}
                       {u.role === 'admin' && <Shield size={14} className="text-theme-700" />}
                     </td>
                     <td className="px-4 py-3 text-muted-foreground capitalize">{u.role}</td>
@@ -135,12 +138,26 @@ export default function AdminControls({
                             No
                           </button>
                         </div>
+
                       ) : (
                         <div className="flex items-center justify-end gap-2">
-                          <button onClick={() => { setEditingUserId(u.id); setConfirmDeleteId(null); }} className="p-1.5 text-theme-500 hover:bg-theme-600/10 rounded-lg transition-colors" title="Change Password">
-                            <Key size={16} />
-                          </button>
-                          {u.username !== "admin" && (
+                          {user?.role === 'owner' && u.role !== 'owner' && u.id !== "temp-admin" && (
+                            <select
+                              value={u.role}
+                              onChange={(e) => changeUserRole(u.id, e.target.value)}
+                              className="bg-muted text-xs border border-border rounded px-1 py-1 mr-2"
+                            >
+                              <option value="user">User</option>
+                              <option value="admin">Admin</option>
+                            </select>
+                          )}
+                          {u.role !== 'owner' && (user?.role === 'owner' || u.role !== 'admin') && (
+
+                            <button onClick={() => { setEditingUserId(u.id); setConfirmDeleteId(null); }} className="p-1.5 text-theme-500 hover:bg-theme-600/10 rounded-lg transition-colors" title="Change Password">
+                              <Key size={16} />
+                            </button>
+                          )}
+                          {u.role !== 'owner' && (user?.role === 'owner' || u.role !== 'admin') && u.id !== "temp-admin" && (
                             <button onClick={() => { setConfirmDeleteId(u.id); setEditingUserId(null); }} className="p-1.5 text-theme-400 hover:bg-theme-500/10 rounded-lg transition-colors" title="Delete User">
                               <Trash2 size={16} />
                             </button>

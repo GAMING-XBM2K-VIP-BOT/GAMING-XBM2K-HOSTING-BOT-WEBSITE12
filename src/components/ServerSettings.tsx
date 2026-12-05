@@ -1,12 +1,16 @@
 import React, { useState, useEffect } from "react"; 
 import { LoadingOverlay } from "../components/LoadingOverlay";
-import { Trash2, AlertTriangle, User, Save, Globe, RefreshCw, Sliders, Code2, TerminalSquare, Info, Lock } from "lucide-react";
+import { Trash2, AlertTriangle, User, Save, Globe, RefreshCw, Sliders, Code2, TerminalSquare, Info, Lock, Check, Sparkles, SlidersHorizontal, ShieldAlert } from "lucide-react";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { useSettings } from "../context/SettingsContext";
 import SearchableDropdown from "./SearchableDropdown";
+import CategorizedVersionDropdown from "./CategorizedVersionDropdown";
+import { getJavaVersionForMinecraft } from "../utils/minecraftJava";
 
 export default function ServerSettings({ serverId, server }: { serverId: string, server: any }) {
+  const { isDevPanel } = useSettings();
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [isDeletingAction, setIsDeletingAction] = useState(false);
   const [users, setUsers] = useState<any[]>([]);
@@ -20,7 +24,7 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
   const [selectedType, setSelectedType] = useState((server?.type || "PAPER").toUpperCase());
   const [isChangingVersion, setIsChangingVersion] = useState(false);
   const [versionProgress, setVersionProgress] = useState(0);
-  const [javaVersion, setJavaVersion] = useState(server?.javaVersion || "17");
+  const [javaVersion, setJavaVersion] = useState(server?.javaVersion || "");
   const [dockerImage, setDockerImage] = useState(server?.dockerImage || "");
   const [serverJar, setServerJar] = useState(server?.serverJar || "");
   const [startupCommand, setStartupCommand] = useState(server?.startupCommand || "");
@@ -46,15 +50,26 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
       }
     }).catch(() => {});
 
-    if (user?.role === "admin") {
+    if ((user?.role === "admin" || user?.role === "owner")) {
       axios.get("/api/auth/users").then(res => {
         setUsers(res.data);
       }).catch(() => {});
     }
   }, [user, selectedType]);
 
+  // Synchronize recommended Java version whenever selected Minecraft version changes
+  useEffect(() => {
+    if (selectedVersion) {
+      const autoJava = getJavaVersionForMinecraft(selectedVersion, selectedType);
+      // Auto-update if unset or if switching away from Java 25 (Paper 26.x default)
+      if (!javaVersion || (javaVersion === "25" && !selectedVersion.startsWith("26"))) {
+        setJavaVersion(autoJava);
+      }
+    }
+  }, [selectedVersion, selectedType]);
+
   if (!server) return null;
-  const canManage = user?.role === "admin" || server.owner === user?.id;
+  const canManage = (user?.role === "admin" || user?.role === "owner") || server.owner === user?.id;
 
   const handleDelete = async () => {
     try {
@@ -79,7 +94,14 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
     }, 500);
 
     try {
-      await axios.put(`/api/servers/${serverId}/version`, { version: selectedVersion, type: selectedType });
+      await axios.put(`/api/servers/${serverId}/version`, {
+        version: selectedVersion,
+        type: selectedType,
+        javaVersion: javaVersion,
+        dockerImage: dockerImage,
+        serverJar: serverJar,
+        startupCommand: startupCommand
+      });
       setVersionProgress(100);
       setTimeout(() => {
          window.location.reload();
@@ -171,13 +193,27 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
           <>
 
             <div className="bg-black/40 dark:bg-black/40 backdrop-blur-xl border border-border p-6 md:p-8 rounded-3xl shadow-[0_0_40px_-15px_rgba(0,0,0,0.5)] ring-1 ring-border-subtle relative z-30 group hover:bg-black/60 transition-colors mb-8">
-              <h3 className="text-foreground font-bold mb-2 flex items-center">
-                <RefreshCw className={`w-5 h-5 mr-2 text-theme-500 ${isMigratingRuntime ? "animate-spin" : ""}`} /> Runtime Migration & Conversion
-              </h3>
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-foreground font-bold flex items-center">
+                  <RefreshCw className={`w-5 h-5 mr-2 text-theme-500 ${isMigratingRuntime ? "animate-spin" : ""}`} /> Runtime Migration & Conversion
+                </h3>
+                {!isDevPanel ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[10px] font-mono font-medium uppercase bg-amber-500/10 text-amber-400 border border-amber-500/25">
+                    <Lock className="w-3 h-3" /> Main Panel (Locked)
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded text-[10px] font-mono font-medium uppercase bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                    Developer Mode
+                  </span>
+                )}
+              </div>
               <p className="text-muted-foreground text-sm mb-4">
                 Current execution runtime: <strong className="text-theme-400 uppercase font-mono">{server.runtimeType === 'local' ? 'Local Process' : 'Docker Container'}</strong>.
                 <span className="text-zinc-400/80 block mt-1">
-                  You can seamlessly switch this unit between Docker Container isolation and Node.js Local Process execution. Make sure the server is stopped before migrating.
+                  {!isDevPanel 
+                    ? "Runtime migration is disabled on the Main Panel. Server units run on the host engine established during initial panel installation. Runtime switching can only be performed in the Developer Panel (Port 3000) or by reinstalling the panel."
+                    : "You can seamlessly switch this unit between Docker Container isolation and Node.js Local Process execution. Make sure the server is stopped before migrating."
+                  }
                 </span>
               </p>
 
@@ -188,7 +224,12 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
               )}
               
               <div className="space-y-3">
-                {!showMigrateConfirm ? (
+                {!isDevPanel ? (
+                  <div className="p-3.5 rounded-2xl bg-zinc-950/80 border border-amber-500/20 text-xs font-mono text-zinc-400 flex items-center gap-3">
+                    <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                    <span>Migration controls are locked on the Main Panel to protect production stability.</span>
+                  </div>
+                ) : !showMigrateConfirm ? (
                   <button 
                     disabled={isMigratingRuntime}
                     onClick={() => setShowMigrateConfirm(true)}
@@ -355,6 +396,8 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
                 );
               }
 
+              const autoDetectedJava = getJavaVersionForMinecraft(selectedVersion, selectedType);
+
               return (
                 <div className="bg-black/40 dark:bg-black/40 backdrop-blur-xl border border-border p-6 md:p-8 rounded-3xl shadow-[0_0_40px_-15px_rgba(0,0,0,0.5)] ring-1 ring-border-subtle relative z-30 group hover:bg-black/60 transition-colors mb-8">
                   <h3 className="text-theme-500 font-bold mb-2 flex items-center">
@@ -386,31 +429,61 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-muted-foreground mb-2">Software Version</label>
-                      <SearchableDropdown
+                      <CategorizedVersionDropdown
                         value={selectedVersion}
                         onChange={setSelectedVersion}
-                        options={versions.map(v => ({ value: v, label: v }))}
-                        placeholder="Select Version"
-                        searchPlaceholder="Search versions..."
+                        versions={versions}
+                        software={selectedType}
                         disabled={isChangingVersion}
+                        placeholder="Select Version"
                         className="font-mono bg-card"
                       />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-muted-foreground mb-2">Java Version</label>
+                      <div className="flex items-center justify-between mb-2">
+                        <label className="block text-sm font-medium text-muted-foreground">Java Version</label>
+                        {javaVersion ? (
+                          <button
+                            type="button"
+                            onClick={() => setJavaVersion("")}
+                            className="text-xs text-theme-400 hover:text-theme-300 underline cursor-pointer"
+                          >
+                            Reset to Auto-detect
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-emerald-400 font-mono flex items-center gap-1 bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/20">
+                            <Sparkles className="w-3 h-3" /> Auto: Java {autoDetectedJava}
+                          </span>
+                        )}
+                      </div>
                       <select
                         value={javaVersion}
                         onChange={e => setJavaVersion(e.target.value)}
                         disabled={isChangingVersion}
-                        className="w-full bg-card border border-border focus:border-theme-600 rounded-xl px-4 py-3 text-foreground transition-all outline-none"
+                        className="w-full bg-card border border-border focus:border-theme-600 rounded-xl px-4 py-3 text-foreground transition-all outline-none font-mono text-sm"
                       >
-                        <option value="">Auto-detect</option>
-                        <option value="8">Java 8</option>
-                        <option value="11">Java 11</option>
-                        <option value="16">Java 16</option>
-                        <option value="17">Java 17</option>
-                        <option value="21">Java 21</option>
+                        <option value="">Auto-detect (Java {autoDetectedJava} Recommended)</option>
+                        <option value="26">Java 26 (Latest JDK)</option>
+                        <option value="25">Java 25 (Required for Paper 26.x)</option>
+                        <option value="21">Java 21 (LTS • Recommended for 1.20.5 - 1.21.x)</option>
+                        <option value="17">Java 17 (LTS • Recommended for 1.18 - 1.20.4)</option>
+                        <option value="16">Java 16 (Recommended for 1.17)</option>
+                        <option value="11">Java 11 (Recommended for 1.13 - 1.16)</option>
+                        <option value="8">Java 8 (Legacy • Required for 1.12.2 & below)</option>
                       </select>
+                      <div className="mt-2">
+                        {!javaVersion ? (
+                          <p className="text-xs text-emerald-400/90 font-mono flex items-center gap-1.5 bg-emerald-500/5 px-2.5 py-1.5 rounded-lg border border-emerald-500/10">
+                            <Sparkles className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                            <span>Auto-detection active: <strong>Java {autoDetectedJava}</strong> will be used for {selectedVersion || 'this version'}</span>
+                          </p>
+                        ) : (
+                          <p className="text-xs text-amber-400/90 font-mono flex items-center gap-1.5 bg-amber-500/5 px-2.5 py-1.5 rounded-lg border border-amber-500/10">
+                            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                            <span>Manual override: <strong>Java {javaVersion}</strong> selected {javaVersion !== autoDetectedJava && `(Auto recommends Java ${autoDetectedJava})`}</span>
+                          </p>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-muted-foreground mb-2">Docker Image</label>
@@ -447,6 +520,15 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
                     </div>
                   </div>
                   
+                  {server?.version?.startsWith("26") && selectedVersion && !selectedVersion.startsWith("26") && (
+                    <div className="mt-4 p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex items-start gap-3">
+                      <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-300/90 leading-relaxed">
+                        <strong className="text-amber-200">Safe Downgrade Protection Active:</strong> Changing from {server.version} to {selectedVersion} will automatically create a full backup in your Backups tab and switch the runtime environment to <strong>Java {autoDetectedJava}</strong>. Incompatible world data is safely archived so your server starts cleanly without missing-dimensions crashes.
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex justify-end mt-4">
                     <button 
                       onClick={handleChangeVersion}
@@ -500,7 +582,7 @@ export default function ServerSettings({ serverId, server }: { serverId: string,
               </div>
             </div>
 
-            {user?.role === "admin" ? (
+            {(user?.role === "admin" || user?.role === "owner") ? (
               <>
 
                 <div className="bg-black/40 dark:bg-black/40 backdrop-blur-xl border border-border p-6 md:p-8 rounded-3xl shadow-[0_0_40px_-15px_rgba(0,0,0,0.5)] ring-1 ring-border-subtle relative z-10 group hover:bg-black/60 transition-colors">
