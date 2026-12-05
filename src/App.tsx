@@ -55,7 +55,6 @@ const AnimatedRoutes = () => {
       >
         <Routes location={location}>
           <Route path="/login" element={<Login />} />
-          <Route path="/admin-login" element={<Login adminOnly />} />
           <Route path="/register" element={<Register />} />
           <Route path="/" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
           <Route path="/nodes" element={<ProtectedRoute><Nodes /></ProtectedRoute>} />
