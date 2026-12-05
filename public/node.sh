@@ -1,5 +1,5 @@
 #!/bin/bash
-# Node Installer Script for GAMING XBM2K Panel
+# Node Installer Script for GAMING XBM2K PANEL
 # This script sets up a remote node for the panel
 
 PORT=6768
@@ -15,7 +15,7 @@ while [[ "$#" -gt 0 ]]; do
 done
 
 echo "======================================"
-echo "    GAMING XBM2K Panel Node Setup Script       "
+echo "    GAMING XBM2K PANEL Node Setup Script       "
 echo "======================================"
 
 # Check for root
@@ -58,7 +58,7 @@ cat << 'PKGEOF' > package.json
 {
   "name": "jtg-panel-node",
   "version": "1.0.0",
-  "description": "Node agent for GAMING XBM2K Panel",
+  "description": "Node agent for GAMING XBM2K PANEL",
   "main": "agent.js",
   "dependencies": {
     "express": "^4.18.2",
@@ -75,30 +75,17 @@ require('dotenv').config({ path: __dirname + '/.env' });
 const express = require('express');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 const cors = require('cors');
-const fs = require('fs');
 
 const app = express();
 app.use(cors());
-
-// Health check endpoint (public, unauthenticated)
-app.get('/health', (req, res) => {
-  console.log('[GET /health] Health check requested');
-  res.status(200).json({
-    ok: true,
-    service: "jtg-node",
-    status: "online"
-  });
-});
 
 // Auth Middleware
 app.use((req, res, next) => {
   const auth = req.headers.authorization;
   if (!process.env.NODE_KEY) {
-    console.error('Missing NODE_KEY in environment');
     return res.status(500).send('Node key not configured properly.');
   }
   if (!auth || auth !== 'Bearer ' + process.env.NODE_KEY) {
-    console.error('Invalid token authentication attempt');
     return res.status(401).send('Unauthorized');
   }
   next();
@@ -107,18 +94,8 @@ app.use((req, res, next) => {
 // Proxy to local Docker daemon
 const socketPath = process.platform === 'win32' ? '//./pipe/docker_engine' : '/var/run/docker.sock';
 
-if (!fs.existsSync(socketPath) && process.platform !== 'win32') {
-  console.error(`Warning: Docker socket not found at ${socketPath}`);
-}
-
-console.log(`Configuring proxy target socketPath: ${socketPath}`);
-
 app.use('/', createProxyMiddleware({
-  target: {
-    host: 'localhost',
-    protocol: 'http:',
-    socketPath: socketPath
-  },
+  target: { socketPath },
   changeOrigin: true
 }));
 
