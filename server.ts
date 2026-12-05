@@ -9,7 +9,6 @@ import fs from "fs-extra";
 import jwt from "jsonwebtoken";
 
 const app = express();
-app.set("trust proxy", true);
 const httpServer = createServer(app);
 export const io = new SocketIOServer(httpServer, {
   cors: { origin: "*" },
@@ -30,13 +29,13 @@ if (!fs.existsSync(path.join(DATA_DIR, "users.json"))) fs.writeFileSync(path.joi
 if (!fs.existsSync(path.join(DATA_DIR, "servers.json"))) fs.writeFileSync(path.join(DATA_DIR, "servers.json"), "[]");
 if (!fs.existsSync(path.join(DATA_DIR, "settings.json"))) fs.writeFileSync(path.join(DATA_DIR, "settings.json"), "{}");
 
-import { attachServerRuntimeSocket, getServerRuntimeLogs } from "./src/server/services/runtime.js";
+import { attachContainerSocket, getContainerLogs } from "./src/server/services/docker.js";
 import { panelEvents } from "./src/server/events.js";
+import { getLocalServerLogs } from "./src/server/services/local.js";
 
-panelEvents.on("log", (serverId, data) => {
-  io.to(`server_${serverId}`).emit("log", data);
+panelEvents.on("log", (serverId: string, logData: string) => {
+  io.to(`server_${serverId}`).emit("log", logData);
 });
-
 
 io.use((socket, next) => {
   const token = socket.handshake.auth.token;
@@ -54,20 +53,27 @@ io.on("connection", (socket) => {
   socket.on("joinServer", async (serverId) => {
     socket.join(`server_${serverId}`);
     
-    // Ensure logs are streamed if container is already running
+    // Stream initial logs whether local runtime or docker
     try {
       const serversJSON = await fs.readFile(path.join(DATA_DIR, "servers.json"), "utf8");
       const servers = JSON.parse(serversJSON);
       const server = Array.isArray(servers) ? servers.find((s: any) => s.id === serverId) : null;
-      if (server && server.containerId) {
-        const logs = await getServerRuntimeLogs(server);
+      
+      // Check local logs first
+      const localLogs = await getLocalServerLogs(serverId);
+      if (localLogs) {
+        socket.emit("log", localLogs.trim() + "\n");
+      }
+
+      if (server && server.containerId && !String(server.containerId).startsWith("local-")) {
+        const logs = await getContainerLogs(server.containerId);
         if (logs) {
            socket.emit("log", logs.trim() + "\n");
         }
-        await attachServerRuntimeSocket(server, serverId);
+        await attachContainerSocket(server.containerId, serverId);
       }
     } catch (e) {
-      console.error(e);
+      console.error("Error fetching logs for server", serverId, e);
     }
   });
   socket.on("leaveServer", (serverId) => {
@@ -75,7 +81,9 @@ io.on("connection", (socket) => {
   });
 });
 
-const PORT = Number(process.env.PORT || 6767);
+// STRICT ROUTING: 3000 for Admin/Dev, 6767 for Main/Prod
+const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : (process.env.NODE_ENV === "development" ? 3000 : 6767);
+const isDev = process.env.NODE_ENV === "development" && PORT === 3000;
 
 app.use(express.json({ limit: "50gb" }));
 app.use(express.urlencoded({ extended: true, limit: "50gb" }));
@@ -86,12 +94,51 @@ app.use("/api", apiRoutes);
 
 import { initSFTPServer } from "./src/server/services/sftp.js";
 
+async function ensureOwnerFromEnv() {
+  const envUser = process.env.JTG_OWNER_USER;
+  const envPass = process.env.JTG_OWNER_PASS;
+  if (!envUser || !envPass) return;
+
+  try {
+    const usersFile = path.join(DATA_DIR, "users.json");
+    const users = (await fs.pathExists(usersFile)) ? await fs.readJson(usersFile) : [];
+    const existingIndex = users.findIndex(
+      (u: any) => u.username && u.username.toLowerCase() === envUser.toLowerCase()
+    );
+    const bcrypt = await import("bcryptjs");
+    const hashedPassword = await bcrypt.default.hash(envPass, 10);
+
+    if (existingIndex !== -1) {
+      users[existingIndex].password = hashedPassword;
+      users[existingIndex].role = "owner";
+      users[existingIndex].passwordVersion = (users[existingIndex].passwordVersion || 0) + 1;
+    } else {
+      users.forEach((u: any) => {
+        if (u.role === "owner") u.role = "admin";
+      });
+      users.push({
+        id: "owner-" + Date.now() + "-" + Math.random().toString(36).substring(2, 7),
+        username: envUser,
+        password: hashedPassword,
+        role: "owner",
+        passwordVersion: 0,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    await fs.writeJson(usersFile, users, { spaces: 2 });
+    console.log(`[GAMING XBM2K] Owner user '${envUser}' ensured in database.`);
+  } catch (err) {
+    console.error("[GAMING XBM2K] Failed to ensure owner from environment:", err);
+  }
+}
+
 async function startServer() {
+  await ensureOwnerFromEnv();
   await initSFTPServer();
 
-  if (process.env.NODE_ENV !== "production") {
+  if (isDev) {
     const vite = await createViteServer({
-      server: { middlewareMode: true, allowedHosts: ["gtk.qzz.io"] },
+      server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -104,30 +151,16 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`GAMING XBM2K Panel running on port ${PORT}`);
+    console.log(`GAMING XBM2K PANEL running on port ${PORT}`);
   });
 }
 
-
-
-
-// Only start server if not imported as a module in tests
-const isMain = 
-  (typeof require !== 'undefined' && require.main === module) || 
-  (process.argv[1] && process.argv[1].includes('server.ts')) ||
-  (process.argv[1] && process.argv[1].includes('server.cjs'));
-
-console.log("IS MAIN:", isMain, "TEST_ENV:", process.env.TEST_ENV);
-if (true) {
-  startServer();
-}
-
+startServer();
 
 process.on('uncaughtException', (err) => {
   console.error('UNCAUGHT EXCEPTION:', err);
   fs.writeFileSync('crash.log', String(err.stack));
 });
-
 process.on('unhandledRejection', (reason, promise) => {
   console.error('UNHANDLED REJECTION:', reason);
   fs.writeFileSync('crash.log', String(reason));
